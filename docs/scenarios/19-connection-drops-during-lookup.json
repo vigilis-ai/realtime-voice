@@ -1,0 +1,83 @@
+{
+  "name": "connection-drops-during-lookup",
+  "situation": "The connection drops while a lookup is out; the lookup and an announcement arrive while it's down; the app reconnects, and once anything playing has finished the person asks again.",
+  "steps": [
+    {
+      "user": "speaks"
+    },
+    {
+      "model": "calls",
+      "call": "c1"
+    },
+    {
+      "model": "finishes"
+    },
+    {
+      "connection": "drops"
+    },
+    {
+      "app": "toolResult",
+      "call": "c1"
+    },
+    {
+      "app": "instruct",
+      "text": "ALERT"
+    },
+    {
+      "connection": "returns"
+    },
+    {
+      "model": "finishes"
+    },
+    {
+      "user": "speaks"
+    },
+    {
+      "model": "finishes"
+    }
+  ],
+  "engines": {
+    "swift": {
+      "heard": "\"Let me check\", then the connection drops and the lookup's answer is lost. After reconnecting the announcement plays, and the assistant answers when the person asks again.",
+      "log": [
+        "vad r1",
+        "call c1",
+        "done r1",
+        "connection drops",
+        "new session",
+        "→ create:ALERT r2",
+        "done r2",
+        "vad r3",
+        "done r3"
+      ]
+    },
+    "kotlin": {
+      "heard": "\"Let me check\", then the connection drops and the lookup's answer is lost. After reconnecting the announcement plays, and the assistant answers when the person asks again.",
+      "log": [
+        "vad r1",
+        "call c1",
+        "done r1",
+        "connection drops",
+        "new session",
+        "→ create:ALERT r2",
+        "done r2",
+        "vad r3",
+        "done r3"
+      ]
+    },
+    "web": {
+      "heard": "\"Let me check\", then the connection drops and the lookup's answer is lost. After reconnecting the announcement plays, and the assistant answers when the person asks again.",
+      "log": [
+        "vad r1",
+        "call c1",
+        "done r1",
+        "connection drops",
+        "new session",
+        "→ create:ALERT r2",
+        "done r2",
+        "vad r3",
+        "done r3"
+      ]
+    }
+  }
+}

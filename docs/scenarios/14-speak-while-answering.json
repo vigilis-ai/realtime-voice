@@ -1,0 +1,51 @@
+{
+  "name": "speak-while-answering",
+  "situation": "The app adds a turn for the assistant to answer (speak) while the assistant is answering the person.",
+  "steps": [
+    {
+      "user": "speaks"
+    },
+    {
+      "app": "speak",
+      "text": "Session started"
+    },
+    {
+      "model": "finishes"
+    },
+    {
+      "model": "finishes"
+    }
+  ],
+  "engines": {
+    "swift": {
+      "heard": "The answer, then the reply to the app's turn.",
+      "log": [
+        "vad r1",
+        "done r1",
+        "→ item",
+        "→ create r2",
+        "done r2"
+      ]
+    },
+    "kotlin": {
+      "heard": "The answer, then the reply to the app's turn.",
+      "log": [
+        "vad r1",
+        "done r1",
+        "→ item",
+        "→ create r2",
+        "done r2"
+      ]
+    },
+    "web": {
+      "heard": "The answer, then the reply to the app's turn.",
+      "log": [
+        "vad r1",
+        "done r1",
+        "→ item",
+        "→ create r2",
+        "done r2"
+      ]
+    }
+  }
+}

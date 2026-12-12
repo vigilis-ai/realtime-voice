@@ -1,0 +1,4 @@
+#!/bin/sh
+# Engine parity on every commit (README → Engines move together). Enable once per clone with
+#   git config core.hooksPath .githooks
+exec python3 "$(git rev-parse --show-toplevel)/scripts/parity_check.py" commit-msg "$1"

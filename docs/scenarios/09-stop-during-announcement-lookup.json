@@ -1,0 +1,56 @@
+{
+  "name": "stop-during-announcement-lookup",
+  "situation": "The person taps Stop while an announcement is playing and the assistant is waiting for a lookup it asked for.",
+  "steps": [
+    {
+      "app": "instruct",
+      "text": "ALERT"
+    },
+    {
+      "model": "calls",
+      "call": "c1"
+    },
+    {
+      "app": "stop"
+    },
+    {
+      "app": "toolResult",
+      "call": "c1"
+    },
+    {
+      "model": "finishes"
+    }
+  ],
+  "engines": {
+    "swift": {
+      "heard": "The assistant stops and stays quiet.",
+      "log": [
+        "→ create:ALERT r1",
+        "call c1",
+        "→ cancel r1",
+        "→ output c1",
+        "(nothing to finish)"
+      ]
+    },
+    "kotlin": {
+      "heard": "The assistant stops and stays quiet.",
+      "log": [
+        "→ create:ALERT r1",
+        "call c1",
+        "→ cancel r1",
+        "→ output c1",
+        "(nothing to finish)"
+      ]
+    },
+    "web": {
+      "heard": "The assistant stops and stays quiet.",
+      "log": [
+        "→ create:ALERT r1",
+        "call c1",
+        "→ cancel r1",
+        "→ output c1",
+        "(nothing to finish)"
+      ]
+    }
+  }
+}

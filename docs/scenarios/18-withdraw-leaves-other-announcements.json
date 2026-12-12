@@ -1,0 +1,58 @@
+{
+  "name": "withdraw-leaves-other-announcements",
+  "situation": "Two tagged announcements wait behind an answer; the app withdraws the first one only.",
+  "steps": [
+    {
+      "user": "speaks"
+    },
+    {
+      "app": "instruct",
+      "text": "ALERT1",
+      "tag": "a1"
+    },
+    {
+      "app": "instruct",
+      "text": "ALERT2",
+      "tag": "a2"
+    },
+    {
+      "app": "withdraw",
+      "tag": "a1"
+    },
+    {
+      "model": "finishes"
+    },
+    {
+      "model": "finishes"
+    }
+  ],
+  "engines": {
+    "swift": {
+      "heard": "The answer, then the second announcement only.",
+      "log": [
+        "vad r1",
+        "done r1",
+        "→ create:ALERT2 r2 [a2]",
+        "done r2"
+      ]
+    },
+    "kotlin": {
+      "heard": "The answer, then the second announcement only.",
+      "log": [
+        "vad r1",
+        "done r1",
+        "→ create:ALERT2 r2 [a2]",
+        "done r2"
+      ]
+    },
+    "web": {
+      "heard": "The answer, then the second announcement only.",
+      "log": [
+        "vad r1",
+        "done r1",
+        "→ create:ALERT2 r2 [a2]",
+        "done r2"
+      ]
+    }
+  }
+}

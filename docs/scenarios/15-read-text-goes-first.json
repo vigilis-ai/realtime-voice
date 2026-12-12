@@ -1,0 +1,61 @@
+{
+  "name": "read-text-goes-first",
+  "situation": "While the assistant answers, an announcement and then a report to read out word for word both arrive.",
+  "steps": [
+    {
+      "user": "speaks"
+    },
+    {
+      "app": "instruct",
+      "text": "ALERT"
+    },
+    {
+      "app": "readText",
+      "text": "REPORT"
+    },
+    {
+      "model": "finishes"
+    },
+    {
+      "model": "finishes"
+    },
+    {
+      "model": "finishes"
+    }
+  ],
+  "engines": {
+    "swift": {
+      "heard": "The answer, the report read out, then the announcement.",
+      "log": [
+        "vad r1",
+        "done r1",
+        "→ create:read:REPORT r2",
+        "done r2",
+        "→ create:ALERT r3",
+        "done r3"
+      ]
+    },
+    "kotlin": {
+      "heard": "The answer, the report read out, then the announcement.",
+      "log": [
+        "vad r1",
+        "done r1",
+        "→ create:read:REPORT r2",
+        "done r2",
+        "→ create:ALERT r3",
+        "done r3"
+      ]
+    },
+    "web": {
+      "heard": "The answer, the report read out, then the announcement.",
+      "log": [
+        "vad r1",
+        "done r1",
+        "→ create:read:REPORT r2",
+        "done r2",
+        "→ create:ALERT r3",
+        "done r3"
+      ]
+    }
+  }
+}

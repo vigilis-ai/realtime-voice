@@ -1,0 +1,54 @@
+{
+  "name": "connection-drops-mid-answer",
+  "situation": "The connection drops while the assistant is answering; the app reconnects and an announcement arrives.",
+  "steps": [
+    {
+      "user": "speaks"
+    },
+    {
+      "connection": "drops"
+    },
+    {
+      "connection": "returns"
+    },
+    {
+      "app": "instruct",
+      "text": "ALERT"
+    },
+    {
+      "model": "finishes"
+    }
+  ],
+  "engines": {
+    "swift": {
+      "heard": "The answer cuts off; after reconnecting the announcement plays.",
+      "log": [
+        "vad r1",
+        "connection drops (r1 lost)",
+        "new session",
+        "→ create:ALERT r2",
+        "done r2"
+      ]
+    },
+    "kotlin": {
+      "heard": "The answer cuts off; after reconnecting the announcement plays.",
+      "log": [
+        "vad r1",
+        "connection drops (r1 lost)",
+        "new session",
+        "→ create:ALERT r2",
+        "done r2"
+      ]
+    },
+    "web": {
+      "heard": "The answer cuts off; after reconnecting the announcement plays.",
+      "log": [
+        "vad r1",
+        "connection drops (r1 lost)",
+        "new session",
+        "→ create:ALERT r2",
+        "done r2"
+      ]
+    }
+  }
+}

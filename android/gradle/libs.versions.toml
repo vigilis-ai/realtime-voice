@@ -1,0 +1,19 @@
+# Versions the engine builds with.
+[versions]
+agp = "9.5.0"
+webrtc = "150.7871.04"
+okhttp = "5.5.1"
+coroutines = "1.11.0"
+junit = "4.13.2"
+json = "20260814"
+
+[libraries]
+webrtc = { group = "io.github.webrtc-sdk", name = "android", version.ref = "webrtc" }
+okhttp = { group = "com.squareup.okhttp3", name = "okhttp", version.ref = "okhttp" }
+kotlinx-coroutines-android = { group = "org.jetbrains.kotlinx", name = "kotlinx-coroutines-android", version.ref = "coroutines" }
+junit = { group = "junit", name = "junit", version.ref = "junit" }
+# Real org.json for JVM unit tests (android.jar's copy is a stub there).
+json = { group = "org.json", name = "json", version.ref = "json" }
+
+[plugins]
+android-library = { id = "com.android.library", version.ref = "agp" }

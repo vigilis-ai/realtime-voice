@@ -1,0 +1,48 @@
+{
+  "name": "announcement-while-answering",
+  "situation": "An announcement arrives while the assistant is answering something the person said.",
+  "steps": [
+    {
+      "user": "speaks"
+    },
+    {
+      "app": "instruct",
+      "text": "ALERT"
+    },
+    {
+      "model": "finishes"
+    },
+    {
+      "model": "finishes"
+    }
+  ],
+  "engines": {
+    "swift": {
+      "heard": "The answer, then the announcement.",
+      "log": [
+        "vad r1",
+        "done r1",
+        "→ create:ALERT r2",
+        "done r2"
+      ]
+    },
+    "kotlin": {
+      "heard": "The answer, then the announcement.",
+      "log": [
+        "vad r1",
+        "done r1",
+        "→ create:ALERT r2",
+        "done r2"
+      ]
+    },
+    "web": {
+      "heard": "The answer, then the announcement.",
+      "log": [
+        "vad r1",
+        "done r1",
+        "→ create:ALERT r2",
+        "done r2"
+      ]
+    }
+  }
+}

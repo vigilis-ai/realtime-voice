@@ -1,0 +1,58 @@
+{
+  "name": "lookup-answer",
+  "situation": "The person asks something the assistant has to look up; the lookup comes back after the assistant has said it's checking.",
+  "steps": [
+    {
+      "user": "speaks"
+    },
+    {
+      "model": "calls",
+      "call": "c1"
+    },
+    {
+      "model": "finishes"
+    },
+    {
+      "app": "toolResult",
+      "call": "c1"
+    },
+    {
+      "model": "finishes"
+    }
+  ],
+  "engines": {
+    "swift": {
+      "heard": "\"Let me check\", then the answer.",
+      "log": [
+        "vad r1",
+        "call c1",
+        "done r1",
+        "→ output c1",
+        "→ create r2",
+        "done r2"
+      ]
+    },
+    "kotlin": {
+      "heard": "\"Let me check\", then the answer.",
+      "log": [
+        "vad r1",
+        "call c1",
+        "done r1",
+        "→ output c1",
+        "→ create r2",
+        "done r2"
+      ]
+    },
+    "web": {
+      "heard": "\"Let me check\", then the answer.",
+      "log": [
+        "vad r1",
+        "call c1",
+        "done r1",
+        "→ output c1",
+        "→ create r2",
+        "done r2"
+      ]
+    }
+  }
+}

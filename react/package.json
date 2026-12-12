@@ -1,0 +1,34 @@
+{
+  "name": "@vigilisai/realtime-voice",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Realtime voice over the OpenAI Realtime API (WebRTC), web engine. Same contract and scenarios as the Swift and Kotlin engines (docs/CONTRACT.md).",
+  "license": "Apache-2.0",
+  "type": "module",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "src",
+    "README.md"
+  ],
+  "sideEffects": false,
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "prepack": "npm run build",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit",
+    "check:pack": "node scripts/check-pack.mjs"
+  },
+  "devDependencies": {
+    "@types/node": "22.20.5",
+    "typescript": "5.8.3",
+    "vitest": "4.1.12"
+  }
+}

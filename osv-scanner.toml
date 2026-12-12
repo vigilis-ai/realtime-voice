@@ -1,0 +1,11 @@
+# Accepted vulnerability findings (.github/workflows/security.yml).
+#
+# The security build fails on any known vulnerability in a package the kit uses. Upgrade the
+# package if you can. If a finding doesn't apply (the vulnerable code isn't reached, or no fix
+# exists yet), accept it here with the reason and a date by which to look again; the build fails
+# on it again after that date. Entries without both are refused.
+#
+# [[IgnoredVulns]]
+# id = "GHSA-xxxx-xxxx-xxxx"
+# ignoreUntil = 2027-03-31
+# reason = "Only in a test dependency; the shipped engines never load it."

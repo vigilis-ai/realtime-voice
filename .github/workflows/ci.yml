@@ -1,0 +1,157 @@
+# CI: every engine's tests, including the shared scenarios (docs/scenarios), plus the parity
+# check that keeps the engines moving together. Each job targets well under 10 minutes.
+
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  parity:
+    name: parity
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Engines move together (commits, fake servers, scenario records)
+        env:
+          BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
+        run: python3 scripts/parity_check.py all "${BASE:-}" "$GITHUB_SHA"
+
+  kotlin:
+    name: kotlin
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6.1.0
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
+
+      - name: Install the Android platform the library compiles against
+        run: sdkmanager --install "platforms;android-37.0" > /dev/null
+
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+        with:
+          cache-read-only: ${{ github.ref != 'refs/heads/main' }}
+
+      - name: Unit and scenario tests
+        run: android/gradlew -p android --no-daemon --console=plain :realtimevoice:testDebugUnitTest
+
+  web:
+    name: web
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    defaults:
+      run:
+        working-directory: react
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: react/package-lock.json
+
+      - run: npm ci --no-audit --no-fund
+
+      - name: Types
+        run: npm run typecheck
+
+      - name: Scenario tests
+        run: npm test
+
+      - name: Package (pack, install into a fresh project, type-check and load)
+        run: npm run check:pack
+
+  swift:
+    name: swift
+    runs-on: macos-26
+    timeout-minutes: 20
+    env:
+      SPM_DIR: ${{ github.workspace }}/../spm
+      DERIVED: ${{ github.workspace }}/../derived
+      # Package.resolved is git-ignored (this is a library), so caches key on Package.swift.
+      XCB: -scheme RealtimeVoiceKit -skipPackagePluginValidation -skipMacroValidation
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Cache Swift packages
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ env.SPM_DIR }}
+            ~/Library/Caches/org.swift.swiftpm
+          key: spm-${{ runner.os }}-${{ hashFiles('Package.swift') }}
+
+      - name: Restore build products
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.DERIVED }}
+          key: derived-${{ runner.os }}-${{ hashFiles('Package.swift') }}-${{ github.sha }}
+          restore-keys: derived-${{ runner.os }}-${{ hashFiles('Package.swift') }}-
+
+      # Xcode's own download of WebRTC's prebuilt framework stalls on runners. Fetch it with curl
+      # into SwiftPM's artifact cache, where Xcode finds it by URL (it still checks the checksum).
+      # No Package.resolved here, so take the newest tag SwiftPM would pick for `from: <major>.x`.
+      - name: Fetch the WebRTC binary
+        timeout-minutes: 4
+        run: |
+          set -euo pipefail
+          major=$(sed -n 's|.*stasel/WebRTC.git", from: "\([0-9]*\)\..*|\1|p' Package.swift)
+          v=$(git ls-remote --tags https://github.com/stasel/WebRTC.git | sed -n "s|.*refs/tags/\(${major}\.[0-9.]*\)$|\1|p" | sort -V | tail -1)
+          echo "WebRTC $v"
+          url="https://github.com/stasel/WebRTC/releases/download/${v}/WebRTC-M${v%%.*}.xcframework.zip"
+          dir="$HOME/Library/Caches/org.swift.swiftpm/artifacts"
+          name=$(echo "$url" | sed 's/[^A-Za-z0-9]/_/g')
+          mkdir -p "$dir"
+          if [ -s "$dir/$name" ]; then echo "cached: $name"; exit 0; fi
+          curl -fSL --retry 4 --retry-all-errors --connect-timeout 20 --max-time 180 -o "$dir/$name" "$url"
+
+      - name: Resolve packages
+        timeout-minutes: 6
+        env:
+          GIT_TERMINAL_PROMPT: "0"
+        run: xcodebuild -resolvePackageDependencies $XCB -clonedSourcePackagesDirPath "$SPM_DIR"
+
+      - name: Pick a simulator
+        run: |
+          xcodebuild -version
+          udid=$(xcrun simctl list devices available --json \
+            | python3 -c 'import json,sys; d=json.load(sys.stdin)["devices"]; print(next(x["udid"] for r,v in sorted(d.items(), reverse=True) if "iOS" in r for x in v if x["name"].startswith("iPhone")))')
+          echo "SIM=$udid" >> "$GITHUB_ENV"
+          xcrun simctl boot "$udid" || true
+
+      - name: Unit and scenario tests (simulator)
+        run: |
+          xcodebuild test $XCB \
+            -destination "id=$SIM" \
+            -clonedSourcePackagesDirPath "$SPM_DIR" -derivedDataPath "$DERIVED" \
+            -quiet \
+            CODE_SIGNING_ALLOWED=NO ONLY_ACTIVE_ARCH=YES \
+            COMPILER_INDEX_STORE_ENABLE=NO DEBUG_INFORMATION_FORMAT=dwarf
+
+      - name: Save build products
+        if: github.ref == 'refs/heads/main'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.DERIVED }}
+          key: derived-${{ runner.os }}-${{ hashFiles('Package.swift') }}-${{ github.sha }}

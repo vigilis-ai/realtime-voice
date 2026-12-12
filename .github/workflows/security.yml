@@ -1,0 +1,143 @@
+name: Security
+
+# Fails the build on a known vulnerability in any package the kit uses, or a secret in git history.
+#
+#   dependencies  osv-scanner reads the npm and Gradle lockfiles (react/package-lock.json,
+#                 android/realtimevoice/gradle.lockfile) and checks each package against the OSV
+#                 database (GitHub advisories, npm, Maven). Any finding not accepted in
+#                 osv-scanner.toml fails the run.
+#   swift         osv-scanner can't read Package.resolved, so on pull requests GitHub's dependency
+#                 review (which can) fails any change that adds a known-vulnerable package, Swift
+#                 included. Dependabot alerts cover the Swift package between changes.
+#   secrets       gitleaks reads the whole git history.
+#
+# Runs on every push and pull request, and every Monday, because new advisories appear without a
+# code change. Start one now: `gh workflow run security.yml`.
+#
+# A failed run means: upgrade the package, or accept the finding in osv-scanner.toml with a
+# reason and an end date (the accept-list check below refuses an entry without both).
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: '0 13 * * 1' # Mondays 13:00 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: security-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  dependencies:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Accept-list entries have a reason and an end date
+        run: |
+          python3 - <<'EOF'
+          import sys, tomllib
+          entries = tomllib.load(open("osv-scanner.toml", "rb")).get("IgnoredVulns", [])
+          bad = [e.get("id", "?") for e in entries if not e.get("reason") or not e.get("ignoreUntil")]
+          if bad:
+              print("::error::osv-scanner.toml entries need both reason and ignoreUntil: " + ", ".join(bad))
+              sys.exit(1)
+          print(f"{len(entries)} accepted finding(s)")
+          EOF
+
+      - name: Scan lockfiles
+        uses: google/osv-scanner-action/osv-scanner-action@32d3cd482bdadfb38b186c0ad1b031902d55d932 # v2.7.1
+        with:
+          scan-args: |-
+            --config=osv-scanner.toml
+            --recursive
+            ./
+
+  issues:
+    # One issue per finding, dependencies and secrets, opened, closed and reopened with the scan
+    # (.github/scripts/track-vulnerabilities.py). Not on pull requests: a fork's can't write issues,
+    # and a finding only counts once it is on main.
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # gitleaks reads the whole history
+
+      - name: Scan lockfiles (JSON)
+        continue-on-error: true # findings are expected here; the dependencies job is the gate
+        uses: google/osv-scanner-action/osv-scanner-action@32d3cd482bdadfb38b186c0ad1b031902d55d932 # v2.7.1
+        with:
+          scan-args: |-
+            --config=osv-scanner.toml
+            --format=json
+            --output=osv.json
+            --recursive
+            ./
+
+      - name: Update issues
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          test -f osv.json || { echo "::error::the scan wrote no report"; exit 1; }
+          python3 .github/scripts/track-vulnerabilities.py osv osv.json
+
+      - name: Install gitleaks
+        env:
+          VERSION: 8.30.1
+        run: |
+          base="https://github.com/gitleaks/gitleaks/releases/download/v${VERSION}"
+          file="gitleaks_${VERSION}_linux_x64.tar.gz"
+          curl -sSfLO "$base/$file"
+          curl -sSfL "$base/gitleaks_${VERSION}_checksums.txt" | grep " $file\$" | sha256sum -c -
+          tar -xzf "$file" -C /usr/local/bin gitleaks
+
+      - name: Update secret issues
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          gitleaks git --redact --no-banner --exit-code 0 --report-format json --report-path leaks.json .
+          python3 .github/scripts/track-vulnerabilities.py gitleaks leaks.json
+
+  dependency-review:
+    # Needs the dependency graph, which a private repository only has with GitHub Advanced Security.
+    if: github.event_name == 'pull_request' && !github.event.repository.private
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
+        with:
+          fail-on-severity: low
+
+  secrets:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # gitleaks reads the whole history
+
+      - name: Install gitleaks
+        env:
+          VERSION: 8.30.1
+        run: |
+          base="https://github.com/gitleaks/gitleaks/releases/download/v${VERSION}"
+          file="gitleaks_${VERSION}_linux_x64.tar.gz"
+          curl -sSfLO "$base/$file"
+          curl -sSfL "$base/gitleaks_${VERSION}_checksums.txt" | grep " $file\$" | sha256sum -c -
+          tar -xzf "$file" -C /usr/local/bin gitleaks
+
+      - name: Scan history
+        run: gitleaks git --redact --no-banner --exit-code 1 .

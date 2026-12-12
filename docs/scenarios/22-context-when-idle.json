@@ -1,0 +1,30 @@
+{
+  "name": "context-when-idle",
+  "situation": "Nothing is running; the app adds something the assistant should know (a note), with no reply asked for.",
+  "steps": [
+    {
+      "app": "addContext",
+      "text": "NOTE"
+    }
+  ],
+  "engines": {
+    "swift": {
+      "heard": "Nothing: the note is added to the conversation and no response is started.",
+      "log": [
+        "→ context:NOTE"
+      ]
+    },
+    "kotlin": {
+      "heard": "Nothing: the note is added to the conversation and no response is started.",
+      "log": [
+        "→ context:NOTE"
+      ]
+    },
+    "web": {
+      "heard": "Nothing: the note is added to the conversation and no response is started.",
+      "log": [
+        "→ context:NOTE"
+      ]
+    }
+  }
+}

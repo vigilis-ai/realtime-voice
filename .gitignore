@@ -1,0 +1,21 @@
+# Swift / SPM
+.build/
+.swiftpm/
+DerivedData/
+*.xcuserstate
+xcuserdata/
+Package.resolved
+
+# Node / React
+node_modules/
+dist/
+*.log
+
+# Android
+android/.gradle/
+android/build/
+android/local.properties
+
+# macOS
+.DS_Store
+.claude/

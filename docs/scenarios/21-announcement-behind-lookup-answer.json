@@ -1,0 +1,77 @@
+{
+  "name": "announcement-behind-lookup-answer",
+  "situation": "The lookup comes back while the assistant is still saying its filler, and an announcement arrives before the filler ends.",
+  "steps": [
+    {
+      "user": "speaks"
+    },
+    {
+      "model": "calls",
+      "call": "c1"
+    },
+    {
+      "app": "toolResult",
+      "call": "c1"
+    },
+    {
+      "app": "instruct",
+      "text": "ALERT"
+    },
+    {
+      "model": "finishes"
+    },
+    {
+      "model": "finishes"
+    },
+    {
+      "model": "finishes"
+    },
+    {
+      "model": "finishes"
+    }
+  ],
+  "engines": {
+    "swift": {
+      "heard": "\"Let me check\", the answer, then the announcement.",
+      "log": [
+        "vad r1",
+        "call c1",
+        "→ output c1",
+        "done r1",
+        "→ create r2",
+        "done r2",
+        "→ create:ALERT r3",
+        "done r3",
+        "(nothing to finish)"
+      ]
+    },
+    "kotlin": {
+      "heard": "\"Let me check\", the answer, then the announcement.",
+      "log": [
+        "vad r1",
+        "call c1",
+        "→ output c1",
+        "done r1",
+        "→ create r2",
+        "done r2",
+        "→ create:ALERT r3",
+        "done r3",
+        "(nothing to finish)"
+      ]
+    },
+    "web": {
+      "heard": "\"Let me check\", the answer, then the announcement.",
+      "log": [
+        "vad r1",
+        "call c1",
+        "→ output c1",
+        "done r1",
+        "→ create r2",
+        "done r2",
+        "→ create:ALERT r3",
+        "done r3",
+        "(nothing to finish)"
+      ]
+    }
+  }
+}

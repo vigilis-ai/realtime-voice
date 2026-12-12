@@ -1,0 +1,44 @@
+{
+  "name": "withdraw-waiting-announcement",
+  "situation": "A tagged announcement is waiting for the answer to end; the app withdraws it (it showed the alert another way).",
+  "steps": [
+    {
+      "user": "speaks"
+    },
+    {
+      "app": "instruct",
+      "text": "ALERT",
+      "tag": "a1"
+    },
+    {
+      "app": "withdraw",
+      "tag": "a1"
+    },
+    {
+      "model": "finishes"
+    }
+  ],
+  "engines": {
+    "swift": {
+      "heard": "The answer only: the withdrawn announcement is never spoken.",
+      "log": [
+        "vad r1",
+        "done r1"
+      ]
+    },
+    "kotlin": {
+      "heard": "The answer only: the withdrawn announcement is never spoken.",
+      "log": [
+        "vad r1",
+        "done r1"
+      ]
+    },
+    "web": {
+      "heard": "The answer only: the withdrawn announcement is never spoken.",
+      "log": [
+        "vad r1",
+        "done r1"
+      ]
+    }
+  }
+}

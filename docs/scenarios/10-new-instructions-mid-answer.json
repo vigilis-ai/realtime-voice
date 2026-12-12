@@ -1,0 +1,42 @@
+{
+  "name": "new-instructions-mid-answer",
+  "situation": "The app replaces the assistant's instructions while it is answering (a device or page change).",
+  "steps": [
+    {
+      "user": "speaks"
+    },
+    {
+      "app": "updateInstructions",
+      "text": "NEW"
+    },
+    {
+      "model": "finishes"
+    }
+  ],
+  "engines": {
+    "swift": {
+      "heard": "The answer carries on; the next reply follows the new instructions.",
+      "log": [
+        "vad r1",
+        "→ session.update",
+        "done r1"
+      ]
+    },
+    "kotlin": {
+      "heard": "The answer carries on; the next reply follows the new instructions.",
+      "log": [
+        "vad r1",
+        "→ session.update",
+        "done r1"
+      ]
+    },
+    "web": {
+      "heard": "The answer; the new instructions apply from the next reply.",
+      "log": [
+        "vad r1",
+        "→ session.update",
+        "done r1"
+      ]
+    }
+  }
+}

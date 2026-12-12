@@ -1,0 +1,58 @@
+{
+  "name": "lookup-back-before-filler-ends",
+  "situation": "The lookup comes back while the assistant is still saying it's checking.",
+  "steps": [
+    {
+      "user": "speaks"
+    },
+    {
+      "model": "calls",
+      "call": "c1"
+    },
+    {
+      "app": "toolResult",
+      "call": "c1"
+    },
+    {
+      "model": "finishes"
+    },
+    {
+      "model": "finishes"
+    }
+  ],
+  "engines": {
+    "swift": {
+      "heard": "\"Let me check\", then the answer.",
+      "log": [
+        "vad r1",
+        "call c1",
+        "→ output c1",
+        "done r1",
+        "→ create r2",
+        "done r2"
+      ]
+    },
+    "kotlin": {
+      "heard": "\"Let me check\", then the answer.",
+      "log": [
+        "vad r1",
+        "call c1",
+        "→ output c1",
+        "done r1",
+        "→ create r2",
+        "done r2"
+      ]
+    },
+    "web": {
+      "heard": "\"Let me check\", then the answer.",
+      "log": [
+        "vad r1",
+        "call c1",
+        "→ output c1",
+        "done r1",
+        "→ create r2",
+        "done r2"
+      ]
+    }
+  }
+}

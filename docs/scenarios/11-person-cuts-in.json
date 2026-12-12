@@ -1,0 +1,44 @@
+{
+  "name": "person-cuts-in",
+  "situation": "The person starts talking again while the assistant is still answering.",
+  "steps": [
+    {
+      "user": "speaks"
+    },
+    {
+      "user": "speaks"
+    },
+    {
+      "model": "finishes"
+    }
+  ],
+  "engines": {
+    "swift": {
+      "heard": "The answer stops and the assistant answers what the person just said.",
+      "log": [
+        "vad r1",
+        "person cuts in on r1",
+        "vad r2",
+        "done r2"
+      ]
+    },
+    "kotlin": {
+      "heard": "The answer stops and the assistant answers what the person just said.",
+      "log": [
+        "vad r1",
+        "person cuts in on r1",
+        "vad r2",
+        "done r2"
+      ]
+    },
+    "web": {
+      "heard": "The answer stops and the assistant answers what the person just said.",
+      "log": [
+        "vad r1",
+        "person cuts in on r1",
+        "vad r2",
+        "done r2"
+      ]
+    }
+  }
+}

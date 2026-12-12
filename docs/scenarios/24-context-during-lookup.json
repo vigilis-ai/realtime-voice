@@ -1,0 +1,65 @@
+{
+  "name": "context-during-lookup",
+  "situation": "The assistant is waiting on a lookup (a tool call has no output yet); the app adds a note, then the lookup comes back.",
+  "steps": [
+    {
+      "user": "speaks"
+    },
+    {
+      "model": "calls",
+      "call": "c1"
+    },
+    {
+      "model": "finishes"
+    },
+    {
+      "app": "addContext",
+      "text": "NOTE"
+    },
+    {
+      "app": "toolResult",
+      "call": "c1"
+    },
+    {
+      "model": "finishes"
+    }
+  ],
+  "engines": {
+    "swift": {
+      "heard": "\"Let me check\", then the lookup's answer. The note goes in at once, while the lookup is out, and starts no reply of its own.",
+      "log": [
+        "vad r1",
+        "call c1",
+        "done r1",
+        "→ context:NOTE",
+        "→ output c1",
+        "→ create r2",
+        "done r2"
+      ]
+    },
+    "kotlin": {
+      "heard": "\"Let me check\", then the lookup's answer. The note goes in at once, while the lookup is out, and starts no reply of its own.",
+      "log": [
+        "vad r1",
+        "call c1",
+        "done r1",
+        "→ context:NOTE",
+        "→ output c1",
+        "→ create r2",
+        "done r2"
+      ]
+    },
+    "web": {
+      "heard": "\"Let me check\", then the lookup's answer. The note goes in at once, while the lookup is out, and starts no reply of its own.",
+      "log": [
+        "vad r1",
+        "call c1",
+        "done r1",
+        "→ context:NOTE",
+        "→ output c1",
+        "→ create r2",
+        "done r2"
+      ]
+    }
+  }
+}

@@ -1,0 +1,57 @@
+{
+  "name": "person-cuts-in-with-announcement-waiting",
+  "situation": "An announcement is waiting for the answer to end, and the person cuts in on the answer.",
+  "steps": [
+    {
+      "user": "speaks"
+    },
+    {
+      "app": "instruct",
+      "text": "ALERT"
+    },
+    {
+      "user": "speaks"
+    },
+    {
+      "model": "finishes"
+    },
+    {
+      "model": "finishes"
+    }
+  ],
+  "engines": {
+    "swift": {
+      "heard": "The assistant answers what the person said, then the announcement.",
+      "log": [
+        "vad r1",
+        "person cuts in on r1",
+        "vad r2",
+        "done r2",
+        "→ create:ALERT r3",
+        "done r3"
+      ]
+    },
+    "kotlin": {
+      "heard": "The assistant answers what the person said, then the announcement.",
+      "log": [
+        "vad r1",
+        "person cuts in on r1",
+        "vad r2",
+        "done r2",
+        "→ create:ALERT r3",
+        "done r3"
+      ]
+    },
+    "web": {
+      "heard": "The assistant answers what the person said, then the announcement.",
+      "log": [
+        "vad r1",
+        "person cuts in on r1",
+        "vad r2",
+        "done r2",
+        "→ create:ALERT r3",
+        "done r3"
+      ]
+    }
+  }
+}

@@ -1,0 +1,38 @@
+{
+  "name": "withdraw-announcement-being-spoken",
+  "situation": "The app withdraws a tagged announcement while it is being spoken.",
+  "steps": [
+    {
+      "app": "instruct",
+      "text": "ALERT",
+      "tag": "a1"
+    },
+    {
+      "app": "withdraw",
+      "tag": "a1"
+    }
+  ],
+  "engines": {
+    "swift": {
+      "heard": "The announcement starts and is cut off.",
+      "log": [
+        "→ create:ALERT r1 [a1]",
+        "→ cancel r1"
+      ]
+    },
+    "kotlin": {
+      "heard": "The announcement starts and is cut off.",
+      "log": [
+        "→ create:ALERT r1 [a1]",
+        "→ cancel r1"
+      ]
+    },
+    "web": {
+      "heard": "The announcement starts and is cut off.",
+      "log": [
+        "→ create:ALERT r1 [a1]",
+        "→ cancel r1"
+      ]
+    }
+  }
+}

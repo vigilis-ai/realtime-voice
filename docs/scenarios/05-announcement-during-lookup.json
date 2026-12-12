@@ -1,0 +1,71 @@
+{
+  "name": "announcement-during-lookup",
+  "situation": "An announcement arrives while the assistant is waiting for a lookup.",
+  "steps": [
+    {
+      "user": "speaks"
+    },
+    {
+      "model": "calls",
+      "call": "c1"
+    },
+    {
+      "model": "finishes"
+    },
+    {
+      "app": "instruct",
+      "text": "ALERT"
+    },
+    {
+      "app": "toolResult",
+      "call": "c1"
+    },
+    {
+      "model": "finishes"
+    },
+    {
+      "model": "finishes"
+    }
+  ],
+  "engines": {
+    "swift": {
+      "heard": "\"Let me check\", the answer, then the announcement.",
+      "log": [
+        "vad r1",
+        "call c1",
+        "done r1",
+        "→ output c1",
+        "→ create r2",
+        "done r2",
+        "→ create:ALERT r3",
+        "done r3"
+      ]
+    },
+    "kotlin": {
+      "heard": "\"Let me check\", the answer, then the announcement.",
+      "log": [
+        "vad r1",
+        "call c1",
+        "done r1",
+        "→ output c1",
+        "→ create r2",
+        "done r2",
+        "→ create:ALERT r3",
+        "done r3"
+      ]
+    },
+    "web": {
+      "heard": "\"Let me check\", the answer, then the announcement.",
+      "log": [
+        "vad r1",
+        "call c1",
+        "done r1",
+        "→ output c1",
+        "→ create r2",
+        "done r2",
+        "→ create:ALERT r3",
+        "done r3"
+      ]
+    }
+  }
+}

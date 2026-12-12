@@ -1,0 +1,36 @@
+{
+  "name": "announcement-when-idle",
+  "situation": "The app announces something while the assistant is quiet.",
+  "steps": [
+    {
+      "app": "instruct",
+      "text": "ALERT"
+    },
+    {
+      "model": "finishes"
+    }
+  ],
+  "engines": {
+    "swift": {
+      "heard": "The announcement is spoken.",
+      "log": [
+        "→ create:ALERT r1",
+        "done r1"
+      ]
+    },
+    "kotlin": {
+      "heard": "The announcement is spoken.",
+      "log": [
+        "→ create:ALERT r1",
+        "done r1"
+      ]
+    },
+    "web": {
+      "heard": "The announcement.",
+      "log": [
+        "→ create:ALERT r1",
+        "done r1"
+      ]
+    }
+  }
+}

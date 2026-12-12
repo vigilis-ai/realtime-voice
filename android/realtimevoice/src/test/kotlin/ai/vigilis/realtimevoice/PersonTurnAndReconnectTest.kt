@@ -1,0 +1,65 @@
+package ai.vigilis.realtimevoice
+
+import ai.vigilis.realtimevoice.ResponseGate.Item
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/** The two rules the scenarios can't reach on their own. Same tests as Swift `PersonTurnAndReconnectTests`. */
+class PersonTurnAndReconnectTest {
+    private fun ready() = ResponseGate().apply { ready = true }
+    private fun created(id: String) = JSONObject().put("response", JSONObject().put("id", id))
+
+    @Test fun anAnnouncementWaitsWhileThePersonTalks() {
+        val gate = ready()
+        gate.handle("input_audio_buffer.speech_started", JSONObject())
+        assertNull(gate.submit(Item.Instructions("ALERT")))
+        gate.handle("response.created", created("r1"))
+        assertEquals(Item.Instructions("ALERT"), gate.handle("response.done", JSONObject()))
+    }
+
+    @Test fun theQueueGoesIfThePersonsReplyNeverStarts() {
+        val gate = ready()
+        gate.handle("input_audio_buffer.speech_started", JSONObject())
+        assertNull(gate.submit(Item.Instructions("ALERT")))
+        val stamp = gate.speechStopped()
+        assertEquals(Item.Instructions("ALERT"), gate.personTurnOver(stamp))
+    }
+
+    @Test fun aGraceTimerFromAnEarlierStopDoesNothing() {
+        val gate = ready()
+        gate.handle("input_audio_buffer.speech_started", JSONObject())
+        assertNull(gate.submit(Item.Instructions("ALERT")))
+        val first = gate.speechStopped()
+        gate.handle("input_audio_buffer.speech_started", JSONObject())
+        val second = gate.speechStopped()
+        assertNull(gate.personTurnOver(first))
+        assertEquals(Item.Instructions("ALERT"), gate.personTurnOver(second))
+    }
+
+    @Test fun aReconnectKeepsAnnouncementsAndDropsTheRest() {
+        val gate = ready()
+        gate.handle("response.created", created("r1"))
+        gate.toolCall("c1")
+        gate.submit(Item.Speech("turn"))
+        gate.submit(Item.Instructions("ALERT"))
+        gate.submit(Item.Read("REPORT", null))
+        gate.reset(keepAnnouncements = true)
+        assertEquals(listOf(Item.Read("REPORT", null), Item.Instructions("ALERT")), gate.queue.toList())
+        assertTrue(gate.pendingCalls.isEmpty())
+        assertFalse(gate.isActive)
+        gate.ready = true
+        assertEquals(Item.Read("REPORT", null), gate.next())
+    }
+
+    @Test fun aShutdownDropsEverything() {
+        val gate = ready()
+        gate.handle("response.created", created("r1"))
+        gate.submit(Item.Instructions("ALERT"))
+        gate.reset()
+        assertTrue(gate.queue.isEmpty())
+    }
+}

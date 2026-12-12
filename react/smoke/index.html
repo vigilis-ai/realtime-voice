@@ -1,0 +1,163 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Web voice smoke</title>
+<style>
+  :root { color-scheme: light dark; --bg: #fff; --fg: #111; --muted: #666; --ok: #1a7f37; --bad: #cf222e; }
+  @media (prefers-color-scheme: dark) { :root { --bg: #111; --fg: #eee; --muted: #999; --ok: #3fb950; --bad: #f85149; } }
+  body { background: var(--bg); color: var(--fg); font: 15px/1.5 system-ui, sans-serif; margin: 0 auto; padding: 16px; max-width: 720px; }
+  button { font: inherit; padding: 10px 18px; }
+  li.ok::marker { content: '✓ '; color: var(--ok); }
+  li.bad::marker { content: '✗ '; color: var(--bad); }
+  li.wait::marker { content: '… '; color: var(--muted); }
+  pre { font-size: 12px; color: var(--muted); white-space: pre-wrap; word-break: break-word; max-height: 40vh; overflow: auto; }
+</style>
+</head>
+<body>
+<h1>Web voice smoke</h1>
+<p>Runs the kit's web engine against the real Realtime API. The assistant speaks a few short lines; you don't need to talk. Allow the microphone when asked.</p>
+<button id="run">Run</button>
+<ol id="steps"></ol>
+<pre id="log"></pre>
+<script type="module">
+import { VoiceController } from './dist/index.js';
+
+const stepsEl = document.getElementById('steps');
+const logEl = document.getElementById('log');
+const events = [];
+const log = (line) => { logEl.textContent += line + '\n'; };
+const results = [];
+
+function step(name) {
+  const li = Object.assign(document.createElement('li'), { className: 'wait', textContent: name });
+  stepsEl.append(li);
+  return {
+    pass(detail = '') { li.className = 'ok'; li.textContent = `${name} ${detail}`; results.push({ name, ok: true, detail }); },
+    fail(detail) { li.className = 'bad'; li.textContent = `${name}: ${detail}`; results.push({ name, ok: false, detail }); },
+  };
+}
+
+/** Index of the next event to come: what a step's waits search from. */
+const mark = () => events.length;
+
+/** Resolves with the first event at or after index `from` that matches, or rejects after `ms`. */
+function waitFor(match, ms, what, from = 0) {
+  return new Promise((resolve, reject) => {
+    const started = Date.now();
+    const poll = setInterval(() => {
+      const i = events.findIndex((e, n) => n >= from && match(e));
+      const hit = i >= 0 ? Object.assign(events[i], { at: i }) : null;
+      if (hit) { clearInterval(poll); resolve(hit); }
+      else if (Date.now() - started > ms) { clearInterval(poll); reject(new Error(`no ${what} within ${ms / 1000} s`)); }
+    }, 50);
+  });
+}
+
+const tools = [{ type: 'function', name: 'lookup', description: 'Looks up the status of a gate.', parameters: { type: 'object', properties: { gate: { type: 'string' } }, required: ['gate'] } }];
+const instructions = 'You are a terse test assistant. When asked to look something up, always call the lookup tool. Keep every reply to one short sentence.';
+
+async function run() {
+  document.getElementById('run').disabled = true;
+  const voice = new VoiceController({
+    session: async () => {
+      const r = await fetch('/token', { method: 'POST' });
+      if (!r.ok) throw new Error(`token: ${r.status} ${await r.text()}`);
+      return r.json();
+    },
+    sessionConfig: () => [
+      { type: 'realtime', output_modalities: ['audio'], audio: { input: {
+        transcription: { model: 'gpt-4o-mini-transcribe' },
+        turn_detection: { type: 'server_vad', threshold: 0.9, silence_duration_ms: 800, prefix_padding_ms: 300, create_response: true },
+      } } },
+      { type: 'realtime', tools, tool_choice: 'auto' },
+      { type: 'realtime', instructions },
+    ],
+    initialInstructions: instructions,
+    onEvent: (e) => { events.push(e); if (!['audio.started', 'audio.stopped'].includes(e.type)) log(JSON.stringify(e).slice(0, 300)); },
+    onNotice: (n) => { events.push({ type: 'notice', notice: n }); log('NOTICE ' + JSON.stringify(n)); },
+    onToolCall: (name, callId, args) => {
+      log(`tool ${name} ${JSON.stringify(args)}`);
+      setTimeout(() => voice.sendToolResult(callId, JSON.stringify({ gate: args.gate ?? 'north', status: 'closed and locked' })), 500);
+    },
+  });
+
+  const s1 = step('Connect and become ready');
+  try {
+    await voice.connect();
+    await waitFor((e) => e.type === 'connect.stage' && e.stage === 'ready', 15000, 'ready');
+    s1.pass();
+  } catch (e) { s1.fail(e.message); return finish(voice); }
+
+  const s2 = step('Instructions and tools confirmed by the server');
+  try {
+    const seen = new Set();
+    await waitFor((e) => { if (e.type === 'config.confirmed') seen.add(e.field); return seen.size === 2; }, 10000, 'config.confirmed for both');
+    s2.pass();
+  } catch (e) { s2.fail(e.message); }
+
+  const s3 = step('A tool call is answered and the assistant goes on to give the answer');
+  try {
+    const from = mark();
+    voice.speak('Please look up the north gate.');
+    const started = await waitFor((e) => e.type === 'tool.started', 20000, 'tool call', from);
+    const finished = await waitFor((e) => e.type === 'tool.finished' && e.callId === started.callId && e.outcome === 'ok', 5000, 'tool result', started.at);
+    const said = await waitFor((e) => e.type === 'transcript' && e.role === 'assistant' && /closed|lock/i.test(e.text), 20000, 'an answer using the result', finished.at);
+    await waitFor((e) => e.type === 'response.finished', 15000, 'the answer to finish', said.at);
+    s3.pass(`"${said.text}"`);
+  } catch (e) { s3.fail(e.message); }
+
+  const s4 = step('An announcement is spoken, tagged');
+  try {
+    voice.instruct('Say exactly: The north gate alarm is active.', { alert: 'a1' });
+    const done = await waitFor((e) => e.type === 'response.finished' && e.metadata.alert === 'a1', 20000, 'the tagged response');
+    if (!events.some((e) => e.type === 'response.started' && e.metadata.alert === 'a1')) throw new Error('response.started had no tag');
+    if (done.status !== 'completed') throw new Error(`status ${done.status}`);
+    s4.pass();
+  } catch (e) { s4.fail(e.message); }
+
+  const s5 = step('A withdrawn announcement is not spoken to the end');
+  try {
+    voice.instruct('Say exactly: This sentence should never be finished, it was withdrawn.', { alert: 'a2' });
+    voice.withdrawInstructions({ alert: 'a2' });
+    const done = await waitFor((e) => e.type === 'response.finished' && e.metadata.alert === 'a2', 8000, 'a2').catch(() => null);
+    if (done && done.status === 'completed') throw new Error('it was spoken to the end');
+    s5.pass(done ? `(cancelled: ${done.status})` : '(never started)');
+  } catch (e) { s5.fail(e.message); }
+
+  const s6 = step('Reconnect: a new session, and an announcement on it');
+  try {
+    const from = mark();
+    await voice.reconnect();
+    await waitFor((e) => e.type === 'reconnected', 15000, 'reconnected', from);
+    voice.instruct('Say exactly: Reconnected.', { alert: 'a3' });
+    const done = await waitFor((e) => e.type === 'response.finished' && e.metadata.alert === 'a3', 20000, 'the announcement after reconnecting');
+    if (done.status !== 'completed') throw new Error(`status ${done.status}`);
+    s6.pass();
+  } catch (e) { s6.fail(e.message); }
+
+  const s7 = step('Stats report shows the assistant\'s audio arriving');
+  try {
+    const report = await voice.statsReport();
+    const received = report?.inboundAudio.packetsReceived ?? 0;
+    if (!(received > 0)) throw new Error(`packetsReceived ${received}`);
+    s7.pass(`(${received} packets, rtt ${report.candidatePair.currentRoundTripTime ?? '?'} s)`);
+  } catch (e) { s7.fail(e.message); }
+
+  finish(voice);
+}
+
+function finish(voice) {
+  voice.shutdown();
+  const notices = events.filter((e) => e.type === 'notice').map((e) => e.notice);
+  fetch('/result', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ userAgent: navigator.userAgent, results, notices }) }).catch(() => {});
+  const failed = results.filter((r) => !r.ok).length;
+  log(failed ? `${failed} step(s) failed` : 'all steps passed');
+}
+
+document.getElementById('run').onclick = run;
+if (new URLSearchParams(location.search).has('auto')) run();
+</script>
+</body>
+</html>

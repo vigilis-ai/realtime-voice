@@ -1,0 +1,70 @@
+{
+  "name": "person-cuts-in-during-lookup",
+  "situation": "The assistant is waiting for a lookup when the person says something new; the lookup comes back during the new reply.",
+  "steps": [
+    {
+      "user": "speaks"
+    },
+    {
+      "model": "calls",
+      "call": "c1"
+    },
+    {
+      "model": "finishes"
+    },
+    {
+      "user": "speaks"
+    },
+    {
+      "app": "toolResult",
+      "call": "c1"
+    },
+    {
+      "model": "finishes"
+    },
+    {
+      "model": "finishes"
+    }
+  ],
+  "engines": {
+    "swift": {
+      "heard": "An answer to the new question while the lookup is still out, then the answer to the first question.",
+      "log": [
+        "vad r1",
+        "call c1",
+        "done r1",
+        "vad r2",
+        "→ output c1",
+        "done r2",
+        "→ create r3",
+        "done r3"
+      ]
+    },
+    "kotlin": {
+      "heard": "An answer to the new question while the lookup is still out, then the answer to the first question.",
+      "log": [
+        "vad r1",
+        "call c1",
+        "done r1",
+        "vad r2",
+        "→ output c1",
+        "done r2",
+        "→ create r3",
+        "done r3"
+      ]
+    },
+    "web": {
+      "heard": "An answer to the new question while the lookup is still out, then the answer to the first question. (same as Swift).",
+      "log": [
+        "vad r1",
+        "call c1",
+        "done r1",
+        "vad r2",
+        "→ output c1",
+        "done r2",
+        "→ create r3",
+        "done r3"
+      ]
+    }
+  }
+}

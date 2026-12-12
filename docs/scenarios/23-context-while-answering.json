@@ -1,0 +1,42 @@
+{
+  "name": "context-while-answering",
+  "situation": "The assistant is answering the person; the app adds a note for it to know, with no reply asked for.",
+  "steps": [
+    {
+      "user": "speaks"
+    },
+    {
+      "app": "addContext",
+      "text": "NOTE"
+    },
+    {
+      "model": "finishes"
+    }
+  ],
+  "engines": {
+    "swift": {
+      "heard": "The answer, uninterrupted and to the end. The note goes in at once and nothing more is said because of it.",
+      "log": [
+        "vad r1",
+        "→ context:NOTE",
+        "done r1"
+      ]
+    },
+    "kotlin": {
+      "heard": "The answer, uninterrupted and to the end. The note goes in at once and nothing more is said because of it.",
+      "log": [
+        "vad r1",
+        "→ context:NOTE",
+        "done r1"
+      ]
+    },
+    "web": {
+      "heard": "The answer, uninterrupted and to the end. The note goes in at once and nothing more is said because of it.",
+      "log": [
+        "vad r1",
+        "→ context:NOTE",
+        "done r1"
+      ]
+    }
+  }
+}

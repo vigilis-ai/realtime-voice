@@ -1,0 +1,78 @@
+{
+  "name": "two-lookups",
+  "situation": "The assistant runs two lookups at once.",
+  "steps": [
+    {
+      "user": "speaks"
+    },
+    {
+      "model": "calls",
+      "call": "c1"
+    },
+    {
+      "model": "calls",
+      "call": "c2"
+    },
+    {
+      "model": "finishes"
+    },
+    {
+      "app": "toolResult",
+      "call": "c1"
+    },
+    {
+      "app": "toolResult",
+      "call": "c2"
+    },
+    {
+      "model": "finishes"
+    },
+    {
+      "model": "finishes"
+    }
+  ],
+  "engines": {
+    "swift": {
+      "heard": "\"Let me check\", then one answer using both lookups.",
+      "log": [
+        "vad r1",
+        "call c1",
+        "call c2",
+        "done r1",
+        "→ output c1",
+        "→ output c2",
+        "→ create r2",
+        "done r2",
+        "(nothing to finish)"
+      ]
+    },
+    "kotlin": {
+      "heard": "\"Let me check\", then one answer using both lookups.",
+      "log": [
+        "vad r1",
+        "call c1",
+        "call c2",
+        "done r1",
+        "→ output c1",
+        "→ output c2",
+        "→ create r2",
+        "done r2",
+        "(nothing to finish)"
+      ]
+    },
+    "web": {
+      "heard": "\"Let me check\", then one answer covering both lookups.",
+      "log": [
+        "vad r1",
+        "call c1",
+        "call c2",
+        "done r1",
+        "→ output c1",
+        "→ output c2",
+        "→ create r2",
+        "done r2",
+        "(nothing to finish)"
+      ]
+    }
+  }
+}

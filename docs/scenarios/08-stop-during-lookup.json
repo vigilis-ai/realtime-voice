@@ -1,0 +1,55 @@
+{
+  "name": "stop-during-lookup",
+  "situation": "The person taps Stop while the assistant is answering them and waiting for a lookup.",
+  "steps": [
+    {
+      "user": "speaks"
+    },
+    {
+      "model": "calls",
+      "call": "c1"
+    },
+    {
+      "app": "stop"
+    },
+    {
+      "app": "toolResult",
+      "call": "c1"
+    },
+    {
+      "model": "finishes"
+    }
+  ],
+  "engines": {
+    "swift": {
+      "heard": "The assistant stops and stays quiet.",
+      "log": [
+        "vad r1",
+        "call c1",
+        "→ cancel r1",
+        "→ output c1",
+        "(nothing to finish)"
+      ]
+    },
+    "kotlin": {
+      "heard": "The assistant stops and stays quiet.",
+      "log": [
+        "vad r1",
+        "call c1",
+        "→ cancel r1",
+        "→ output c1",
+        "(nothing to finish)"
+      ]
+    },
+    "web": {
+      "heard": "The assistant stops and stays quiet.",
+      "log": [
+        "vad r1",
+        "call c1",
+        "→ cancel r1",
+        "→ output c1",
+        "(nothing to finish)"
+      ]
+    }
+  }
+}
