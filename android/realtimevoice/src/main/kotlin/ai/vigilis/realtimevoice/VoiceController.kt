@@ -108,6 +108,7 @@ class VoiceController(
     suspend fun connect() = attempts.run(
         closePrevious = {
             connectFailure = null
+            engine.replaceConnection()
             if (peerConnection != null) {
                 stopLevelMonitoring()
                 isInterrupted = false; lostDuringInterruption = null
@@ -470,7 +471,7 @@ class VoiceController(
             if (buffer.binary) return
             val bytes = ByteArray(buffer.data.remaining()).also { buffer.data.get(it) }
             val json = runCatching { JSONObject(String(bytes)) }.getOrNull() ?: return
-            main.post { handleMessage(json) }
+            main.post { if (dc === dataChannel) handleMessage(json) }   // not a replaced connection's
         }
     }
 

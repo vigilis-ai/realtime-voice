@@ -296,6 +296,8 @@ export class VoiceController {
   private reconnecting = false;
   /** `connect()` hasn't finished: a loss seen now is judged when it does. */
   private connecting = false;
+  /** The session was ready: the gate and tool calls hold its conversation until `dropConversation`. */
+  private conversing = false;
   private failure: ConnectFailure | null = null;
   /** Runs while the peer is `disconnected` (`disconnectGraceMs`). */
   private disconnectTimer: ReturnType<typeof setTimeout> | null = null;
@@ -321,7 +323,8 @@ export class VoiceController {
     const stage = (s: Extract<VoiceEvent, { type: 'connect.stage' }>['stage']) =>
       this.emit({ type: 'connect.stage', stage: s, ms: Date.now() - startedAt });
 
-    // A connect() on a live connection replaces it: its peer and mic must not linger.
+    // A connect() on a live connection replaces it: its peer, mic and conversation must not linger.
+    if (this.conversing) this.dropConversation(true);
     this.closeTransport();
     let peer: RTCPeerConnection;
     try {
@@ -452,6 +455,7 @@ export class VoiceController {
         if (generation !== this.generation || this.channel?.readyState !== 'open') return;
         this.playAudio();   // unblocks audio on iOS Safari
         this.gate.ready = true;
+        this.conversing = true;
         stage('ready');
         if (this.reconnecting) { this.reconnecting = false; this.emit({ type: 'reconnected' }); }
         this.call(() => this.options.onReady?.());
@@ -538,16 +542,22 @@ export class VoiceController {
 
   private teardown(keepAnnouncements: boolean): void {
     this.generation++;
+    this.dropConversation(keepAnnouncements);
+    if (!keepAnnouncements) { this.pendingInstructions = null; this.pendingContext = []; }
+    this.reconnecting = false;
+    this.connecting = false;
+    this.closeTransport();
+  }
+
+  /** Forgets the old session's response, tool calls, turns and timers: a new session has none of it. */
+  private dropConversation(keepAnnouncements: boolean): void {
+    this.conversing = false;
     this.gate.reset(keepAnnouncements);
     for (const call of this.calls.values()) if (call.timer) clearTimeout(call.timer);
     this.calls.clear();
     for (const timer of this.timers) clearTimeout(timer);
     this.timers.clear();
     this.echo.epoch++;
-    if (!keepAnnouncements) { this.pendingInstructions = null; this.pendingContext = []; }
-    this.reconnecting = false;
-    this.connecting = false;
-    this.closeTransport();
   }
 
   /** Closes the peer, channel and mic of the current connection, silently. */

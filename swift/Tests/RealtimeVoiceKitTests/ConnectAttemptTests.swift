@@ -111,6 +111,42 @@ final class ConnectAttemptTests: XCTestCase {
         XCTAssertNil(controller.connectFailure)
     }
 
+    /// A connect that fails at the mint, which is far enough to replace what was there.
+    private func replaceConnection(mint: Int) async throws {
+        let controller = self.controller
+        let connecting = Task { try await controller.connect() }
+        try await tokens.mints.reached(mint + 1)
+        tokens.mints.settle(mint, .failure(Boom()))
+        _ = await connecting.result
+    }
+
+    func testConnectOnAnOpenSessionDropsItsConversationAndKeepsAnnouncements() async throws {
+        var sent: [String] = []
+        var timers: [() -> Void] = []
+        controller.outgoingEventSinkForTesting = { sent.append($0["type"] as? String ?? "") }
+        controller.afterDelay = { _, run in timers.append(run) }
+        controller.markConnectionReadyForTesting()
+        controller.injectIncomingEventForTesting(["type": "response.created", "response": ["id": "r1"]])
+        controller.injectIncomingEventForTesting(["type": "response.function_call_arguments.done", "name": "lookup", "call_id": "c1", "arguments": "{}"])
+        controller.instruct("ALERT")
+        try await replaceConnection(mint: 0)
+        controller.markConnectionReadyForTesting()
+        controller.processPendingSpeech()
+        timers.forEach { $0() }   // the old call's timeout
+        XCTAssertEqual(sent, ["response.create"])
+    }
+
+    func testATurnAskedForBeforeTheFirstConnectionSurvivesAFailedConnect() async throws {
+        var sent: [String] = []
+        controller.outgoingEventSinkForTesting = { sent.append($0["type"] as? String ?? "") }
+        controller.speak("hello")
+        try await replaceConnection(mint: 0)
+        try await replaceConnection(mint: 1)
+        controller.markConnectionReadyForTesting()
+        controller.processPendingSpeech()
+        XCTAssertEqual(sent, ["conversation.item.create", "response.create"])
+    }
+
     func testConnectOnAnOpenConnectionClosesItFirst() async throws {
         let controller = self.controller
         let first = Task { try await controller.connect() }

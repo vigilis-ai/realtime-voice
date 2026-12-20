@@ -62,4 +62,35 @@ class PersonTurnAndReconnectTest {
         gate.reset()
         assertTrue(gate.queue.isEmpty())
     }
+
+    // connect on an open session (Swift: ConnectAttemptTests)
+
+    private val replacedSent = mutableListOf<String>()
+    private val replacedTimers = mutableListOf<() -> Unit>()
+    private fun replacedEngine() = VoiceEngine(VoiceConfig("agent"), send = { replacedSent += it.optString("type") },
+        postDelayed = { _, block -> replacedTimers += block })
+
+    @Test fun connectOnAnOpenSessionDropsItsConversationAndKeepsAnnouncements() {
+        val engine = replacedEngine()
+        engine.channelReady()
+        engine.handleMessage(org.json.JSONObject("""{"type":"response.created","response":{"id":"r1"}}"""))
+        engine.handleMessage(org.json.JSONObject(
+            """{"type":"response.function_call_arguments.done","name":"lookup","call_id":"c1","arguments":"{}"}"""))
+        engine.instruct("ALERT")
+        engine.replaceConnection()
+        engine.channelReady()
+        engine.processPendingSpeech()
+        replacedTimers.toList().forEach { it() }   // the old call's timeout
+        assertEquals(listOf("response.create"), replacedSent)
+    }
+
+    @Test fun aTurnAskedForBeforeTheFirstConnectionSurvivesAFailedConnect() {
+        val engine = replacedEngine()
+        engine.speak("hello")
+        engine.replaceConnection()
+        engine.replaceConnection()
+        engine.channelReady()
+        engine.processPendingSpeech()
+        assertEquals(listOf("conversation.item.create", "response.create"), replacedSent)
+    }
 }

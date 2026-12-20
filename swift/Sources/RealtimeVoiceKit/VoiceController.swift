@@ -33,7 +33,10 @@ public final class VoiceController: NSObject {
     private let tokenProvider: EphemeralTokenProvider
 
     private var isConnected = false
-    private var connectionReady = false { didSet { let ready = connectionReady; withGate { $0.ready = ready } } }
+    private var connectionReady = false { didSet { let ready = connectionReady; withGate { $0.ready = ready; if ready { conversing = true } } } }
+    /// The session was ready: the gate and tool calls hold its conversation until
+    /// `dropConversation`. Under `gateLock`.
+    private var conversing = false
     /// One response at a time, counting the ones the server starts (see ResponseGate).
     /// Touched from the data channel's thread and the app's: only through `withGate`.
     private var gate = ResponseGate()
@@ -166,15 +169,17 @@ public final class VoiceController: NSObject {
         let attempt = ConnectAttempt()
         if levelTimer != nil { stopLevelMonitoring() }
         handOver(to: attempt)
-        connectFailure = nil
+        // The replaced session's conversation goes, as on a reconnect; what waits for a first
+        // connection stays.
+        if withGate({ _ in conversing }) { dropConversation(keepAnnouncements: true) }
         do {
             try await establishConnection(attempt)
         } catch {
             // A failed connect leaves no peer connection, data channel or open mic track behind. One
             // that was taken over owns nothing, and the newer one reports for itself.
-            guard handOver(to: nil, from: attempt) else { throw CancellationError() }
-            connectFailure = RealtimeVoiceConnectFailure(step: attempt.step, error: error,
-                                                         callsUrl: tokenProvider.realtimeCallsUrl ?? Self.defaultCallsUrl)
+            let failure = RealtimeVoiceConnectFailure(step: attempt.step, error: error,
+                                                      callsUrl: tokenProvider.realtimeCallsUrl ?? Self.defaultCallsUrl)
+            guard handOver(to: nil, from: attempt, failure: failure) else { throw CancellationError() }
             throw error
         }
     }
@@ -232,9 +237,14 @@ public final class VoiceController: NSObject {
         // Set remote description
         attempt.step = .remoteDescription
         try await peer.setRemoteDescription(answer)
-        try whileOwner(attempt) { isConnected = true }
-        guard watch.connected() else { throw RealtimeVoiceError.connectionLost }
-        negotiatedMaxMessageSize = Self.negotiatedMaxMessageSize(localSDP: offer.sdp, remoteSDP: answer.sdp)
+        let messageLimit = Self.negotiatedMaxMessageSize(localSDP: offer.sdp, remoteSDP: answer.sdp)
+        var open = false
+        try whileOwner(attempt) {
+            open = watch.connected()
+            isConnected = open
+            negotiatedMaxMessageSize = messageLimit
+        }
+        guard open else { throw RealtimeVoiceError.connectionLost }
         print("[VoiceRTC] Negotiated data channel max message size: \(negotiatedMaxMessageSize.map(String.init) ?? "unlimited") bytes")
 
         print("[VoiceRTC] Connection established")
@@ -253,15 +263,18 @@ public final class VoiceController: NSObject {
     }
 
     /// Makes `next` the owner of the transport and closes what the last owner opened. With `from`,
-    /// only if that attempt is still the owner; false when it isn't.
+    /// only if that attempt is still the owner; false when it isn't. A connect starting or failing
+    /// also sets `connectFailure` here, so one that was taken over can't; a shutdown leaves it.
     @discardableResult
-    private func handOver(to next: ConnectAttempt?, from attempt: ConnectAttempt? = nil) -> Bool {
+    private func handOver(to next: ConnectAttempt?, from attempt: ConnectAttempt? = nil,
+                          failure: RealtimeVoiceConnectFailure? = nil) -> Bool {
         transportLock.lock()
         if let attempt, attempt !== owner {
             transportLock.unlock()
             return false
         }
         owner = next
+        if next != nil || attempt != nil { connectFailure = failure }
         let (watch, track, channel, peer) = (peerWatch, localAudioTrack, dataChannel, peerConnection)
         (peerWatch, localAudioTrack, dataChannel, peerConnection) = (nil, nil, nil, nil)
         isConnected = false
@@ -327,18 +340,26 @@ public final class VoiceController: NSObject {
         delegate?.realtimeVoice(self, didFailWithError: RealtimeVoiceError.connectionLost)
     }
 
+    /// Forgets the old session's response, tool calls and turns: a new session has none of it.
+    private func dropConversation(keepAnnouncements: Bool) {
+        withGate {
+            conversing = false
+            $0.reset(keepAnnouncements: keepAnnouncements)
+            toolNames.removeAll()
+            echo = ConfigEcho(epoch: echo.epoch + 1)   // a pending echo check is for the old session
+        }
+    }
+
     private func teardown(isDeinit: Bool, keepAnnouncements: Bool = false) {
         print("[VoiceRTC] Shutting down...")
 
         stopLevelMonitoring(notifyZero: !isDeinit)
         handOver(to: nil)
-        withGate {
-            $0.reset(keepAnnouncements: keepAnnouncements)
-            toolNames.removeAll()
-            echo = ConfigEcho(epoch: echo.epoch + 1)   // a pending echo check is for the old session
-            if !keepAnnouncements { pendingContext.removeAll() }
+        dropConversation(keepAnnouncements: keepAnnouncements)
+        if !keepAnnouncements {
+            withGate { _ in pendingContext.removeAll() }
+            pendingInstructionsUpdate = nil
         }
-        if !keepAnnouncements { pendingInstructionsUpdate = nil }
 
         // Skip the delegate callback when deallocating: self is mid-dealloc and the owner
         // has already released us. An explicit shutdown() still notifies so the UI resets;
@@ -1065,7 +1086,7 @@ public final class VoiceController: NSObject {
                                    micSource: source, candidatePair: pair, takenAt: takenAt)
     }
 
-    private func processPendingSpeech() {
+    func processPendingSpeech() {
         if let item = withGate({ $0.next() }) { send(item) }
     }
 
@@ -1297,7 +1318,7 @@ extension VoiceController: RTCDataChannelDelegate {
     }
 
     public func dataChannel(_ dataChannel: RTCDataChannel, didReceiveMessageWith buffer: RTCDataBuffer) {
-        guard !buffer.isBinary else { return }
+        guard !buffer.isBinary, dataChannel === self.dataChannel else { return }   // not a replaced connection's
 
         guard let json = try? JSONSerialization.jsonObject(with: buffer.data) as? [String: Any],
               let type = json["type"] as? String else {
