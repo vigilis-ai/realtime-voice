@@ -34,8 +34,11 @@ export interface TranscriptionVocabulary {
 }
 
 export interface VoiceControllerOptions {
-  /** Mints an ephemeral session with the app's backend. Called on every connect and reconnect. */
-  session: () => Promise<RealtimeSession>;
+  /**
+   * Mints an ephemeral session with the app's backend. Called on every connect and reconnect.
+   * `signal` aborts when the mint runs past `connectTimeoutMs`: pass it to the app's own fetch.
+   */
+  session: (signal?: AbortSignal) => Promise<RealtimeSession>;
   /**
    * The `session.update` payloads to send once the channel opens, in order (for example
    * transcription + VAD, tools, then instructions as three events). Called on every connect.
@@ -68,8 +71,22 @@ export interface VoiceControllerOptions {
   onNotice?: (notice: RealtimeVoiceNotice) => void;
   /** How long a tool call may go without output before it is answered with an error. 0: none. Default 30,000. */
   toolTimeoutMs?: number;
+  /** What the assistant is handed when a tool times out (JSON text). Default `TOOL_TIMEOUT_OUTPUT`. */
+  toolTimeoutOutput?: string;
   /** The longest tool output sent as is (string length); longer gets a discard notice. Default 50,000. */
   maxToolOutputChars?: number;
+  /**
+   * How long each network step of `connect()` may take: the `session()` mint, then the SDP
+   * exchange with the calls URL, answer body included. Past it the step is aborted and the connect
+   * fails with a `ConnectTimeoutError`. 0 or less: no limit. Default 20,000 (CONTRACT §6).
+   */
+  connectTimeoutMs?: number;
+  /**
+   * How long the peer connection may stay `disconnected` before the session ends with `closed`,
+   * reason `peer_disconnected`. A brief drop (a network handoff) recovers by itself and ends
+   * nothing. 0 or less: only `failed` ends it. Default 15,000 (CONTRACT §6).
+   */
+  disconnectGraceMs?: number;
   onReady?: () => void;
   onClosed?: () => void;
   onError?: (error: Error) => void;
@@ -92,6 +109,47 @@ export type RealtimeVoiceNotice =
   | { kind: 'configNotConfirmed'; field: ConfigField; echoes: number; updatesSent: number };
 
 export type ConfigField = 'instructions' | 'tools';
+
+/**
+ * A step of `connect()`: creating the `peer`, `mic` (`getUserMedia`), `offer` (the SDP offer),
+ * `session` (the app's mint, `options.session`), `answer` (the SDP exchange with the calls URL)
+ * and `remote_description` (applying the answer). Only `session` and `answer` can time out.
+ */
+export type ConnectStep = 'peer' | 'mic' | 'offer' | 'session' | 'answer' | 'remote_description';
+
+/** Default for `connectTimeoutMs`. */
+export const DEFAULT_CONNECT_TIMEOUT_MS = 20_000;
+/** Default for `disconnectGraceMs`. */
+export const DEFAULT_DISCONNECT_GRACE_MS = 15_000;
+
+/** A connect step got no answer within `connectTimeoutMs`. `connect()` rejects with it. */
+export class ConnectTimeoutError extends Error {
+  constructor(readonly step: ConnectStep, readonly afterMs: number) {
+    super(`Voice connect step "${step}" got no answer within ${afterMs} ms`);
+    this.name = 'ConnectTimeoutError';
+  }
+}
+
+/** The calls endpoint answered the SDP offer with a status outside 2xx. `connect()` rejects with it. */
+export class CallsEndpointError extends Error {
+  constructor(readonly status: number, readonly host: string) {
+    super(`Realtime calls endpoint answered ${status}`);
+    this.name = 'CallsEndpointError';
+  }
+}
+
+/** Why the last `connect()` failed (CONTRACT §6). */
+export interface ConnectFailure {
+  step: ConnectStep;
+  /** What `connect()` rejected with. */
+  error: Error;
+  /** The step ran past `connectTimeoutMs`. */
+  timedOut: boolean;
+  /** The calls endpoint's host, when the `answer` step failed. */
+  host?: string;
+  /** The calls endpoint's HTTP status, when it answered outside 2xx. */
+  status?: number;
+}
 
 /**
  * What the engine did and saw, so the app can rebuild its telemetry and logs outside the engine.
@@ -126,8 +184,8 @@ export type VoiceEvent =
   /** The assistant's voice started or stopped playing (`output_audio_buffer.*`). */
   | { type: 'audio.started' }
   | { type: 'audio.stopped' }
-  /** A final transcript: what the person said, or what the assistant said. */
-  | { type: 'transcript'; role: 'user' | 'assistant'; text: string }
+  /** A final transcript: what the person said, or what the assistant said. `itemId`: its conversation item. */
+  | { type: 'transcript'; role: 'user' | 'assistant'; text: string; itemId?: string }
   /** The mic or playback was brought back after an interruption. */
   | { type: 'audio.recovered'; reason: string; actions: ('mic_reacquired' | 'playback_resumed')[] }
   | { type: 'audio.recoveryFailed'; reason: string; message: string; name: string; trackState: string | null; trackMuted: boolean | null }
@@ -137,13 +195,23 @@ export type VoiceEvent =
   | { type: 'message.tooLarge'; eventType: string; bytes: number; limit: number }
   /** The data channel threw on send: the event was lost. */
   | { type: 'message.sendFailed'; eventType: string; bytes: number; message: string }
-  /** A server `error` event (`fatal: false`), or a failure that ended the session (`fatal: true`). */
-  | { type: 'error'; code: string; message: string; fatal: boolean }
+  /**
+   * A server `error` event (`fatal: false`), or a failure that ended the session (`fatal: true`):
+   * code `connect_timeout` when a step ran past `connectTimeoutMs`, else `connect_failed`. Fatal
+   * ones carry the `step`; `answer` adds the calls endpoint's `host`, and its HTTP `status` when it
+   * answered outside 2xx.
+   */
+  | { type: 'error'; code: string; message: string; fatal: boolean; step?: ConnectStep; host?: string; status?: number }
   | { type: 'reconnecting' }
   /** The new connection from `reconnect()` is ready. */
   | { type: 'reconnected' }
-  /** The session ended: `shutdown()`, the data channel closing, or the peer failing. */
-  | { type: 'closed'; reason: 'shutdown' | 'channel_closed' | 'peer_failed' };
+  /**
+   * The session ended: `shutdown()`, the data channel closing, the peer failing, or the peer staying
+   * disconnected past `disconnectGraceMs`. The two peer reasons carry the ICE connection state and
+   * the page's visibility at that moment.
+   */
+  | { type: 'closed'; reason: 'shutdown' | 'channel_closed' }
+  | { type: 'closed'; reason: 'peer_failed' | 'peer_disconnected'; iceState?: RTCIceConnectionState; visibility?: DocumentVisibilityState };
 
 /** The current WebRTC audio stats (CONTRACT §4): numeric W3C fields only. Counters are cumulative. */
 export interface RealtimeStatsReport {
@@ -189,6 +257,11 @@ export const DEFAULT_VERBATIM_PREFIX =
 
 const DEFAULT_CALLS_URL = 'https://api.openai.com/v1/realtime/calls';
 
+/** The host of a URL, or the URL itself when it doesn't parse. */
+function hostOf(url: string): string {
+  try { return new URL(url).host; } catch { return url; }
+}
+
 type Call = { name: string; startedAt: number; timer?: ReturnType<typeof setTimeout> };
 
 export class VoiceController {
@@ -212,6 +285,9 @@ export class VoiceController {
   /** The `audio.input` the session was configured with, so a vocabulary change resends all of it. */
   private audioInput: Record<string, any> | null = null;
   private reconnecting = false;
+  private failure: ConnectFailure | null = null;
+  /** Runs while the peer is `disconnected` (`disconnectGraceMs`). */
+  private disconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private shuttingDown = false;
   private watchedTrack: MediaStreamTrack | null = null;
   private recovery: Promise<void> | null = null;
@@ -228,14 +304,22 @@ export class VoiceController {
     const generation = ++this.generation;
     this.shuttingDown = false;
     this.closedReported = false;
+    this.failure = null;
     const startedAt = Date.now();
     const stage = (s: Extract<VoiceEvent, { type: 'connect.stage' }>['stage']) =>
       this.emit({ type: 'connect.stage', stage: s, ms: Date.now() - startedAt });
 
     // A connect() on a live connection replaces it: its peer and mic must not linger.
     this.closeTransport();
-    const peer = new RTCPeerConnection({ iceServers: this.options.iceServers ?? [{ urls: 'stun:stun.l.google.com:19302' }] });
+    let peer: RTCPeerConnection;
+    try {
+      peer = new RTCPeerConnection({ iceServers: this.options.iceServers ?? [{ urls: 'stun:stun.l.google.com:19302' }] });
+    } catch (error) {
+      throw this.connectFailed('peer', error);
+    }
     this.peer = peer;
+    let step: ConnectStep = 'mic';
+    let host: string | undefined;
     let stream: MediaStream | null = null;
     /** A newer connect() or a teardown took over: this attempt closes what it opened and stops. */
     const superseded = () => {
@@ -245,10 +329,9 @@ export class VoiceController {
     };
     this.audio = this.audio ?? this.options.audioElement ?? Object.assign(document.createElement('audio'), { autoplay: true });
     peer.ontrack = (e) => { if (this.audio && generation === this.generation) this.audio.srcObject = e.streams[0]; };
-    peer.onconnectionstatechange = () => {
-      if (generation !== this.generation) return;
-      if (peer.connectionState === 'failed') this.lost('peer_failed');
-    };
+    const peerChanged = () => { if (generation === this.generation) this.peerStateChanged(peer); };
+    peer.onconnectionstatechange = peerChanged;
+    peer.oniceconnectionstatechange = peerChanged;
     stage('peer');
 
     try {
@@ -266,20 +349,29 @@ export class VoiceController {
       channel.onerror = () => { if (generation === this.generation) this.gate.ready = false; };
       channel.onmessage = (e) => { if (generation === this.generation) this.received(e.data); };
 
+      step = 'offer';
       const offer = await peer.createOffer();
       await peer.setLocalDescription(offer);
       this.emit({ type: 'sdp.offer', sdp: offer.sdp ?? '' });
-      const session = await this.options.session();
+      step = 'session';
+      const session = await this.withConnectDeadline('session', (signal) => this.options.session(signal));
       if (generation !== this.generation) return superseded();
       this.mintedTranscriptionModel = session.transcriptionModel ?? null;
-      const response = await fetch(session.callsUrl ?? DEFAULT_CALLS_URL, {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${session.token}`, 'Content-Type': 'application/sdp' },
-        body: offer.sdp,
+      step = 'answer';
+      const callsUrl = session.callsUrl ?? DEFAULT_CALLS_URL;
+      host = hostOf(callsUrl);
+      const answer = await this.withConnectDeadline('answer', async (signal) => {
+        const response = await fetch(callsUrl, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${session.token}`, 'Content-Type': 'application/sdp' },
+          body: offer.sdp,
+          signal,
+        });
+        if (!response.ok) throw new CallsEndpointError(response.status, hostOf(callsUrl));
+        return response.text();
       });
-      if (!response.ok) throw new Error(`Realtime calls endpoint answered ${response.status}`);
-      const answer = await response.text();
       if (generation !== this.generation) return superseded();
+      step = 'remote_description';
       await peer.setRemoteDescription({ type: 'answer', sdp: answer });
       stage('answer');
       this.emit({ type: 'sdp.answer', sdp: answer });
@@ -288,11 +380,43 @@ export class VoiceController {
       stream?.getTracks().forEach((t) => t.stop());
       peer.close();
       if (generation !== this.generation) return;   // superseded: the newer connect reports for itself
-      const message = error instanceof Error ? error.message : String(error);
-      this.emit({ type: 'error', code: 'connect_failed', message, fatal: true });
-      this.call(() => this.options.onError?.(error instanceof Error ? error : new Error(message)));
+      this.connectFailed(step, error, step === 'answer' ? host : undefined);
       throw error;
     }
+  }
+
+  /** Records and reports a failed connect. Returns `error`, for the caller to throw. */
+  private connectFailed(step: ConnectStep, error: unknown, host?: string): unknown {
+    const asError = error instanceof Error ? error : new Error(String(error));
+    const timedOut = error instanceof ConnectTimeoutError;
+    const status = error instanceof CallsEndpointError ? error.status : undefined;
+    const endpoint = { ...(host ? { host } : {}), ...(status !== undefined ? { status } : {}) };
+    this.failure = { step, error: asError, timedOut, ...endpoint };
+    this.clearDisconnectTimer();
+    this.emit({ type: 'error', code: timedOut ? 'connect_timeout' : 'connect_failed', message: asError.message, fatal: true, step, ...endpoint });
+    this.call(() => this.options.onError?.(asError));
+    return error;
+  }
+
+  /** Why the last `connect()` failed: its step, and the calls endpoint's host and HTTP status. Null if it didn't. */
+  get connectFailure(): ConnectFailure | null { return this.failure; }
+
+  /**
+   * Runs one network step of the connect against `connectTimeoutMs`. Past it, `work`'s signal
+   * aborts and the step rejects with a `ConnectTimeoutError`, whether or not `work` stops.
+   */
+  private withConnectDeadline<T>(step: ConnectStep, work: (signal: AbortSignal) => Promise<T>): Promise<T> {
+    const timeoutMs = this.options.connectTimeoutMs ?? DEFAULT_CONNECT_TIMEOUT_MS;
+    const abort = new AbortController();
+    if (timeoutMs <= 0) return work(abort.signal);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const deadline = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        abort.abort();
+        reject(new ConnectTimeoutError(step, timeoutMs));
+      }, timeoutMs);
+    });
+    return Promise.race([work(abort.signal), deadline]).finally(() => clearTimeout(timer));
   }
 
   private channelOpened(generation: number, stage: (s: 'config_sent' | 'ready') => void): void {
@@ -326,12 +450,42 @@ export class VoiceController {
     }, 500);
   }
 
+  /**
+   * The peer's ICE or connection state changed. `failed` is final. `disconnected` often recovers by
+   * itself, so it ends the session only if it lasts `disconnectGraceMs`.
+   */
+  private peerStateChanged(peer: RTCPeerConnection): void {
+    const states: string[] = [peer.iceConnectionState, peer.connectionState];
+    if (states.includes('failed')) return this.lost('peer_failed');
+    if (!states.includes('disconnected')) {
+      if (states.some((s) => s === 'connected' || s === 'completed')) this.clearDisconnectTimer();
+      return;
+    }
+    const graceMs = this.options.disconnectGraceMs ?? DEFAULT_DISCONNECT_GRACE_MS;
+    if (graceMs <= 0 || this.disconnectTimer || this.closedReported) return;
+    this.disconnectTimer = setTimeout(() => {
+      this.disconnectTimer = null;
+      const still = peer.iceConnectionState === 'disconnected' || peer.connectionState === 'disconnected';
+      if (this.peer === peer && still) this.lost('peer_disconnected');
+    }, graceMs);
+  }
+
+  private clearDisconnectTimer(): void {
+    if (this.disconnectTimer) clearTimeout(this.disconnectTimer);
+    this.disconnectTimer = null;
+  }
+
   /** The connection went away by itself. The app decides whether to `reconnect()`. */
-  private lost(reason: 'channel_closed' | 'peer_failed'): void {
+  private lost(reason: 'channel_closed' | 'peer_failed' | 'peer_disconnected'): void {
+    this.clearDisconnectTimer();
     this.gate.ready = false;
     if (this.shuttingDown || this.closedReported) return;   // once per connection
     this.closedReported = true;
-    this.emit({ type: 'closed', reason });
+    this.emit(reason === 'channel_closed' ? { type: 'closed', reason } : {
+      type: 'closed', reason,
+      iceState: this.peer?.iceConnectionState,
+      visibility: typeof document !== 'undefined' ? document.visibilityState : undefined,
+    });
     this.call(() => this.options.onClosed?.());
   }
   private closedReported = false;
@@ -380,6 +534,7 @@ export class VoiceController {
 
   /** Closes the peer, channel and mic of the current connection, silently. */
   private closeTransport(): void {
+    this.clearDisconnectTimer();
     this.listenForRouteChanges(false);
     this.watchMic(null);
     const channel = this.channel;
@@ -584,7 +739,7 @@ export class VoiceController {
   private toolCallTimedOut(callId: string, afterMs: number): void {
     const call = this.calls.get(callId);
     if (!call || !this.gate.pendingCalls.has(callId)) return;
-    if (this.deliverToolResult(callId, TOOL_TIMEOUT_OUTPUT)) {
+    if (this.deliverToolResult(callId, this.options.toolTimeoutOutput ?? TOOL_TIMEOUT_OUTPUT)) {
       this.emit({ type: 'tool.finished', name: call.name, callId, ms: Date.now() - call.startedAt, outcome: 'timeout', chars: 0 });
       this.notice({ kind: 'toolTimedOut', name: call.name, callId, afterMs });
     }
@@ -600,10 +755,10 @@ export class VoiceController {
       case 'output_audio_buffer.started': this.emit({ type: 'audio.started' }); break;
       case 'output_audio_buffer.stopped': this.emit({ type: 'audio.stopped' }); break;
       case 'conversation.item.input_audio_transcription.completed':
-        if (message.transcript) this.emit({ type: 'transcript', role: 'user', text: message.transcript });
+        if (message.transcript) this.emit({ type: 'transcript', role: 'user', text: message.transcript, itemId: message.item_id });
         break;
       case 'response.output_audio_transcript.done':
-        if (message.transcript) this.emit({ type: 'transcript', role: 'assistant', text: message.transcript });
+        if (message.transcript) this.emit({ type: 'transcript', role: 'assistant', text: message.transcript, itemId: message.item_id });
         break;
       case 'response.function_call_arguments.done': {
         let args: Record<string, any> = {};

@@ -10,7 +10,7 @@ Kotlin engines, with the same records: the web test fails if any scenario differ
 
 ```ts
 const voice = new VoiceController({
-  session: async () => ({ token, callsUrl, transcriptionModel }),   // the app's backend mints it
+  session: async (signal) => ({ token, callsUrl, transcriptionModel }),   // the app's backend mints it; signal aborts past connectTimeoutMs
   sessionConfig: () => [critical, tools, instructions],             // the app builds the payloads
   transcription: { prompt, keywords },                              // merged into audio.input
   onToolCall: async (name, callId, args) => voice.sendToolResult(callId, JSON.stringify(await run(name, args))),
@@ -51,7 +51,9 @@ size payloads against, `localStream` the mic. `onEvent` carries everything the e
 | `audio.recovered` / `audio.recoveryFailed` | mic re-acquired or playback resumed after an interruption; or why not (error name, old track state) |
 | `audio.playbackBlocked` | the browser refused to play the assistant's audio (autoplay): ask for a tap |
 | `message.tooLarge` / `message.sendFailed` | an event over the data channel's limit (UTF-8 bytes), or one the channel threw on: not sent |
-| `error`, `reconnecting`, `reconnected`, `closed` | server errors (`fatal: false`) and connect failures (`fatal: true`); how the session ended |
+| `error` | a server error (`fatal: false`), or a failed connect (`fatal: true`): code `connect_failed` or `connect_timeout`, its `step`, and for `answer` the calls endpoint's `host` and HTTP `status` |
+| `reconnecting`, `reconnected` | `reconnect()` started; its connection is ready |
+| `closed` | how the session ended: `shutdown`, `channel_closed`, `peer_failed`, or `peer_disconnected` (disconnected past `disconnectGraceMs`). The peer reasons carry `iceState` and `visibility` |
 
 ## Differences from Swift and Kotlin
 
@@ -79,7 +81,7 @@ npm ci && npm run typecheck && npm test && npm run check:pack
   `PersonTurnAndReconnectTests`.
 - `test/answer.test.ts`: the answer before the announcement, through the controller (Swift
   `AnswerBeforeAnnouncementTests`), plus stop, read and withdraw.
-- `test/controller.test.ts`: offer and timings, connect failure, instructions before ready,
+- `test/controller.test.ts`: offer and timings, connect failure, connect timeout (each step), a dropped peer, instructions before ready,
   context, shutdown, close, peer failure, reconnect (ready and not), mic recovery, stats, every
   hook event and a throwing hook.
 - `test/safeguards.test.ts`: CONTRACT §6 and the transcription vocabulary.

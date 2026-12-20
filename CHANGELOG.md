@@ -1,5 +1,23 @@
 # Changelog
 
+## 1.1.0 (unreleased)
+
+All three engines (CONTRACT §6). Nothing existing was removed or renamed.
+
+- **Connect timeout.** Each network step of `connect()` (the token mint, then the SDP exchange) has
+  `connectTimeoutMs`, default 20 s.
+- **Connect failure detail.** `connectFailure` names the step a failed `connect()` stopped at, with
+  the calls endpoint's host and HTTP status. Web rejects with `CallsEndpointError` when the endpoint
+  refuses the offer, and its fatal `error` events carry the same fields.
+- **Dropped connections.** An ICE `disconnected` has `disconnectGraceMs`, default 15 s, to recover
+  before the session ends with reason `peer_disconnected`. **Changed behavior:** Swift and Kotlin
+  used to report the connection lost on the first `disconnected`, and could report one loss twice;
+  web used to wait for `failed`. Swift adds `didLoseConnection` and Kotlin `onConnectionLost`, with
+  the reason and ICE state.
+- **Tool timeout output.** `toolTimeoutOutput` replaces what the assistant is handed when a tool
+  times out.
+- **Web:** the `transcript` event carries its `itemId`.
+
 ## 1.0.0 (2026-12-12)
 
 First public release, under the Apache License 2.0. Swift, Kotlin and web engines that follow

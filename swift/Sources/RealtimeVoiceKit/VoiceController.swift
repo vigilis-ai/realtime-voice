@@ -56,6 +56,11 @@ public final class VoiceController: NSObject {
     var afterDelay: (TimeInterval, @escaping () -> Void) -> Void = { delay, block in
         DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: block)
     }
+    /// Sends the SDP exchange's HTTP request (tests put a stand-in here). Cancelling the calling
+    /// task cancels the request.
+    var httpTransport: (URLRequest) async throws -> (Data, URLResponse) = { request in
+        try await URLSession.shared.data(for: request)
+    }
 
     // Safeguards (`RealtimeVoiceNotice`, CONTRACT §6).
     /// Tool calls waiting on output, by call id: their names, for the notices. Under `gateLock`.
@@ -71,8 +76,14 @@ public final class VoiceController: NSObject {
     /// The echo check warns at the first deadline and reports an error at the second.
     static let configEchoFirstDeadline: TimeInterval = 10
     static let configEchoErrorDeadline: TimeInterval = 45
-    /// What the assistant is handed when a tool times out.
-    static let toolTimeoutOutput = #"{"error":"Tool execution failed"}"#
+    /// Ends the session when its connection is gone (CONTRACT §6). One per peer connection.
+    private var peerWatch: PeerWatch?
+    /// The step `connect()` is on.
+    private var connectStep: RealtimeVoiceConnectStep = .session
+    /// Why the last `connect()` failed: its step, and the calls endpoint's host and HTTP status.
+    /// nil while connecting and after a connect that worked.
+    public private(set) var connectFailure: RealtimeVoiceConnectFailure?
+    static let defaultCallsUrl = "https://api.openai.com/v1/realtime/calls"
 
     struct ConfigEcho {
         var epoch = 0
@@ -144,9 +155,24 @@ public final class VoiceController: NSObject {
 
     public func connect() async throws {
         print("[VoiceRTC] Starting connection...")
+        connectFailure = nil
+        do {
+            try await establishConnection()
+        } catch {
+            // A failed connect leaves no peer connection, data channel or open mic track behind.
+            closeTransport()
+            connectFailure = RealtimeVoiceConnectFailure(step: connectStep, error: error,
+                                                         callsUrl: tokenProvider.realtimeCallsUrl ?? Self.defaultCallsUrl)
+            throw error
+        }
+    }
 
-        // Get ephemeral token from the injected provider (app + auth agnostic).
-        let ephemeralToken = try await tokenProvider.ephemeralToken()
+    private func establishConnection() async throws {
+        // Get ephemeral token from the injected provider (app + auth agnostic), within the
+        // connect deadline.
+        connectStep = .session
+        let tokenProvider = self.tokenProvider
+        let ephemeralToken = try await withConnectDeadline(.session) { try await tokenProvider.ephemeralToken() }
         mintedTranscriptionModel = tokenProvider.transcriptionModel.flatMap { $0.isEmpty ? nil : $0 }
 
         guard !ephemeralToken.isEmpty else {
@@ -163,12 +189,15 @@ public final class VoiceController: NSObject {
         print("[VoiceRTC] Got ephemeral token (length: \(ephemeralToken.count))")
 
         // Create peer connection
+        connectStep = .peer
         try await setupPeerConnection()
 
         // Create and add audio track
+        connectStep = .mic
         try setupAudioTrack()
 
         // Create data channel
+        connectStep = .offer
         setupDataChannel()
 
         // Create offer
@@ -182,9 +211,11 @@ public final class VoiceController: NSObject {
         print("[VoiceRTC] Created offer, connecting to OpenAI...")
 
         // Send offer to OpenAI
+        connectStep = .answer
         let answer = try await sendOfferToOpenAI(offer: offer, token: ephemeralToken)
 
         // Set remote description
+        connectStep = .remoteDescription
         try await peerConnection!.setRemoteDescription(answer)
         negotiatedMaxMessageSize = Self.negotiatedMaxMessageSize(localSDP: offer.sdp, remoteSDP: answer.sdp)
         print("[VoiceRTC] Negotiated data channel max message size: \(negotiatedMaxMessageSize.map(String.init) ?? "unlimited") bytes")
@@ -205,9 +236,74 @@ public final class VoiceController: NSObject {
         try await connect()
     }
 
+    /// Closes the peer connection, data channel and mic track of a connect that failed.
+    private func closeTransport() {
+        stopWatchingPeer()
+        isConnected = false
+        localAudioTrack?.isEnabled = false
+        dataChannel?.close()
+        dataChannel = nil
+        peerConnection?.close()
+        peerConnection = nil
+    }
+
+    /// Runs one network step of `connect()` against `config.connectTimeoutMs`. Past it the step's
+    /// task is cancelled (which cancels a URLSession request) and this throws
+    /// `RealtimeVoiceConnectTimeout`, whether or not `work` stops. The deadline runs on `afterDelay`.
+    func withConnectDeadline<T>(_ step: RealtimeVoiceConnectStep,
+                                _ work: @escaping () async throws -> T) async throws -> T {
+        let timeoutMs = config.connectTimeoutMs
+        guard timeoutMs > 0 else { return try await work() }
+        let race = ConnectDeadlineRace<T>()
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<T, Error>) in
+                race.start(continuation, Task {
+                    do { race.settle(.success(try await work())) } catch { race.settle(.failure(error)) }
+                })
+                afterDelay(TimeInterval(timeoutMs) / 1000) {
+                    race.settle(.failure(RealtimeVoiceConnectTimeout(step: step, afterMs: timeoutMs)))
+                }
+            }
+        } onCancel: {
+            race.settle(.failure(CancellationError()))
+        }
+    }
+
+    private func stopWatchingPeer() {
+        peerWatch?.stop()
+        peerWatch = nil
+    }
+
+    /// Watches a new connection's ICE states; its loss is reported on the main thread.
+    @discardableResult
+    private func watchPeer() -> PeerWatch {
+        stopWatchingPeer()
+        weak var current: PeerWatch?
+        let watch = PeerWatch(graceMs: config.disconnectGraceMs, afterDelay: { [weak self] in self?.afterDelay($0, $1) }) { [weak self] loss in
+            DispatchQueue.main.async {
+                // A connection closed or replaced meanwhile has nothing to report.
+                guard let self, let current, self.peerWatch === current else { return }
+                self.connectionLost(loss)
+            }
+        }
+        current = watch
+        peerWatch = watch
+        return watch
+    }
+
+    /// The connection went away by itself: nothing more can be sent, and what waits is kept for a
+    /// `reconnect()`, which is the app's decision.
+    private func connectionLost(_ loss: RealtimeVoiceConnectionLoss) {
+        print("[VoiceRTC] Connection lost: \(loss.reason.rawValue) (ICE \(loss.iceState))")
+        connectionReady = false
+        delegate?.realtimeVoice(self, didLoseConnection: loss)
+        delegate?.realtimeVoice(self, didFailWithError: RealtimeVoiceError.connectionLost)
+    }
+
     private func teardown(isDeinit: Bool, keepAnnouncements: Bool = false) {
         print("[VoiceRTC] Shutting down...")
 
+        stopWatchingPeer()
         stopLevelMonitoring(notifyZero: !isDeinit)
         connectionReady = false
         isConnected = false
@@ -467,7 +563,7 @@ public final class VoiceController: NSObject {
         let name: String? = withGate { $0.pendingCalls.contains(callId) ? toolNames[callId] : nil }
         guard let name else { return }
         print("[VoiceRTC] Tool \(name) (\(callId)) gave no output in \(config.toolTimeoutMs) ms: answering with an error")
-        if deliverToolResult(callId: callId, output: Self.toolTimeoutOutput) {
+        if deliverToolResult(callId: callId, output: config.toolTimeoutOutput) {
             notify(.toolTimedOut(name: name, callId: callId, afterMs: config.toolTimeoutMs))
         }
     }
@@ -558,6 +654,8 @@ public final class VoiceController: NSObject {
             optionalConstraints: nil
         )
 
+        watchPeer()
+
         // This WebRTC version returns a non-optional RTCPeerConnection (older
         // alexpiezo signatures returned an optional — hence no `guard let` here).
         let pc = peerConnectionFactory.peerConnection(
@@ -598,11 +696,16 @@ public final class VoiceController: NSObject {
     }
 
     private func sendOfferToOpenAI(offer: RTCSessionDescription, token: String) async throws -> RTCSessionDescription {
+        RTCSessionDescription(type: .answer, sdp: try await exchangeOffer(sdp: offer.sdp, token: token))
+    }
+
+    /// Posts the SDP offer and returns the answer's SDP, within the connect deadline.
+    func exchangeOffer(sdp offerSDP: String, token: String) async throws -> String {
         // Post the SDP to the calls URL the session mint returned (OpenAI, or an Azure
         // failover endpoint — a drop-in for the same paths). The ephemeral token is
         // issued by that provider, so it must go to the matching host. Fall back to
         // OpenAI when the provider doesn't supply a URL.
-        let apiUrl = tokenProvider.realtimeCallsUrl ?? "https://api.openai.com/v1/realtime/calls"
+        let apiUrl = tokenProvider.realtimeCallsUrl ?? Self.defaultCallsUrl
         print("[VoiceRTC] Posting SDP offer to: \(apiUrl)")
 
         guard let url = URL(string: apiUrl) else {
@@ -616,7 +719,7 @@ public final class VoiceController: NSObject {
         request.addValue("application/sdp", forHTTPHeaderField: "Content-Type")
 
         // Send SDP offer as raw string (matching TypeScript: body: offer.sdp)
-        guard let sdpData = offer.sdp.data(using: .utf8) else {
+        guard let sdpData = offerSDP.data(using: .utf8) else {
             print("[VoiceRTC] Failed to encode SDP offer")
             throw RealtimeVoiceError.invalidSDP
         }
@@ -629,7 +732,12 @@ public final class VoiceController: NSObject {
 
         let (data, response): (Data, URLResponse)
         do {
-            (data, response) = try await URLSession.shared.data(for: request)
+            // One deadline for the request and the whole answer body.
+            let transport = httpTransport
+            (data, response) = try await withConnectDeadline(.answer) { try await transport(request) }
+        } catch let timeout as RealtimeVoiceConnectTimeout {
+            print("[VoiceRTC] \(timeout.localizedDescription)")
+            throw timeout
         } catch {
             print("[VoiceRTC] Network error: \(error.localizedDescription)")
             throw RealtimeVoiceError.openAIConnectionFailed
@@ -686,7 +794,7 @@ public final class VoiceController: NSObject {
 
         print("[VoiceRTC] Successfully received SDP answer (\(sdpAnswer.count) chars)")
 
-        return RTCSessionDescription(type: .answer, sdp: sdpAnswer)
+        return sdpAnswer
     }
 
     private func sendEvent(_ event: [String: Any]) {
@@ -967,6 +1075,12 @@ public final class VoiceController: NSObject {
         mintedTranscriptionModel = model
     }
 
+    /// Watches a connection as `connect()` does, with no WebRTC; returns its ICE state input.
+    func watchPeerForTesting() -> (String) -> Void {
+        let watch = watchPeer()
+        return { watch.iceChanged($0) }
+    }
+
     /// As if the data channel closed (`dataChannelDidChangeState` → `.closed`).
     func markChannelClosedForTesting() {
         connectionReady = false
@@ -980,6 +1094,48 @@ public final class VoiceController: NSObject {
         processPendingSpeech()
     }
     #endif
+}
+
+/// One connect step racing its deadline: the first of the step's result, the deadline and the
+/// caller's cancellation resumes the continuation; the others do nothing. Cancels the step's task
+/// once settled.
+private final class ConnectDeadlineRace<T> {
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<T, Error>?
+    private var task: Task<Void, Never>?
+    private var early: Result<T, Error>?
+    private var settled = false
+
+    func start(_ continuation: CheckedContinuation<T, Error>, _ task: Task<Void, Never>) {
+        lock.lock()
+        if let early {
+            self.early = nil
+            lock.unlock()
+            task.cancel()
+            continuation.resume(with: early)
+            return
+        }
+        self.continuation = continuation
+        self.task = task
+        lock.unlock()
+    }
+
+    func settle(_ result: Result<T, Error>) {
+        lock.lock()
+        guard !settled else { lock.unlock(); return }
+        settled = true
+        guard let continuation else {
+            early = result   // settled before start(): start() resumes with it
+            lock.unlock()
+            return
+        }
+        self.continuation = nil
+        let task = self.task
+        self.task = nil
+        lock.unlock()
+        task?.cancel()
+        continuation.resume(with: result)
+    }
 }
 
 private extension ResponseGate.Item {
@@ -1020,8 +1176,21 @@ extension VoiceController: RTCPeerConnectionDelegate {
     public func peerConnection(_ peerConnection: RTCPeerConnection, didChange newState: RTCIceConnectionState) {
         print("[VoiceRTC] ICE state: \(newState.rawValue)")
 
-        if newState == .failed || newState == .disconnected {
-            delegate?.realtimeVoice(self, didFailWithError: RealtimeVoiceError.connectionLost)
+        guard peerConnection === self.peerConnection else { return }   // a replaced connection
+        peerWatch?.iceChanged(Self.name(of: newState))
+    }
+
+    /// The state's W3C name.
+    static func name(of state: RTCIceConnectionState) -> String {
+        switch state {
+        case .new: return "new"
+        case .checking: return "checking"
+        case .connected: return "connected"
+        case .completed: return "completed"
+        case .failed: return "failed"
+        case .disconnected: return "disconnected"
+        case .closed: return "closed"
+        default: return "unknown"
         }
     }
 

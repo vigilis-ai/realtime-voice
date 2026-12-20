@@ -73,6 +73,13 @@ test('the timeout is configurable', async () => {
   expect(notices).toContainEqual({ kind: 'toolTimedOut', name: 'lookup', callId: 'c1', afterMs: 5_000 });
 });
 
+test('the timeout output is configurable', async () => {
+  const { channel, sent } = await ready({ toolTimeoutOutput: '{"error":"No answer yet"}' });
+  toolCall(channel, 'c1');
+  vi.advanceTimersByTime(30_000);
+  expect(outputs(sent)).toEqual(['{"error":"No answer yet"}']);
+});
+
 // oversized output
 
 test('an output over the limit is replaced by a discard notice', async () => {

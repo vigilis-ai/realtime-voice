@@ -3,7 +3,7 @@
 // recovery, the stats report, every app hook, and a hook that throws.
 
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
-import { VoiceController, statsReportFrom, type VoiceEvent } from '../src/VoiceController';
+import { CallsEndpointError, ConnectTimeoutError, VoiceController, statsReportFrom, type VoiceEvent } from '../src/VoiceController';
 import { FakePeerConnection, FakeTrack, fakeDocument, fakeMedia, installFakeBrowser } from './fakeBrowser';
 
 beforeEach(() => { installFakeBrowser(); vi.useFakeTimers(); });
@@ -70,9 +70,130 @@ test('a failed connect reports a fatal error, stops the mic and throws', async (
   const onError = vi.fn();
   const voice = new VoiceController({ session: async () => ({ token: 'ek' }), sessionConfig: () => [], onEvent: (e) => events.push(e), onError });
   await expect(voice.connect()).rejects.toThrow('401');
-  expect(events.at(-1)).toEqual({ type: 'error', code: 'connect_failed', message: 'Realtime calls endpoint answered 401', fatal: true });
+  expect(events.at(-1)).toEqual({ type: 'error', code: 'connect_failed', message: 'Realtime calls endpoint answered 401', fatal: true, step: 'answer', host: 'api.openai.com', status: 401 });
   expect(onError).toHaveBeenCalledOnce();
   expect(FakeTrack.made[0].readyState).toBe('ended');
+});
+
+test('a failed connect names its step, on the error event and on connectFailure', async () => {
+  const boom = new Error('boom');
+  const peer = (method: string) => () => vi.spyOn(FakePeerConnection.prototype, method as 'createOffer').mockRejectedValueOnce(boom);
+  const cases: [string, () => unknown, Partial<Options>][] = [
+    ['peer', () => vi.stubGlobal('RTCPeerConnection', class { constructor() { throw boom; } }), {}],
+    ['mic', () => { fakeMedia.failNext = boom; }, {}],
+    ['offer', peer('createOffer'), {}],
+    ['offer', peer('setLocalDescription'), {}],
+    ['session', () => {}, { session: async () => { throw boom; } }],
+    ['answer', () => vi.stubGlobal('fetch', async () => { throw boom; }), {}],
+    ['remote_description', peer('setRemoteDescription'), {}],
+  ];
+  for (const [step, arrange, options] of cases) {
+    installFakeBrowser();
+    arrange();
+    const { voice, events, onError, connecting } = timing(options);
+    await expect(connecting, step).rejects.toBe(boom);
+    const host = step === 'answer' ? { host: 'example.test' } : {};
+    expect(events.at(-1)).toEqual({ type: 'error', code: 'connect_failed', message: 'boom', fatal: true, step, ...host });
+    expect(voice.connectFailure).toEqual({ step, error: boom, timedOut: false, ...host });
+    expect(onError).toHaveBeenCalledExactlyOnceWith(boom);
+  }
+});
+
+test('a calls endpoint that refuses the offer gives its status and host; a connect that works clears the failure', async () => {
+  vi.stubGlobal('fetch', async () => ({ ok: false, status: 503, text: async () => '' }));
+  const { voice, connecting } = timing({});
+  const error = await connecting.then(() => null, (e) => e);
+  expect(error).toBeInstanceOf(CallsEndpointError);
+  expect(error).toMatchObject({ status: 503, host: 'example.test' });
+  expect(voice.connectFailure).toEqual({ step: 'answer', error, timedOut: false, host: 'example.test', status: 503 });
+  installFakeBrowser();
+  await voice.connect();
+  expect(voice.connectFailure).toBeNull();
+});
+
+// connect timeout (CONTRACT §6; same tests as Swift ConnectTimeoutTests and Kotlin ConnectTimeoutTest)
+
+/** A promise that never settles on its own, and records whether its signal aborted. */
+function neverAnswers(signal?: AbortSignal) {
+  const seen = { aborted: false };
+  signal?.addEventListener('abort', () => { seen.aborted = true; });
+  return { seen, promise: new Promise<never>(() => {}) };
+}
+
+function timing(options: Partial<Options>) {
+  const events: VoiceEvent[] = [];
+  const onError = vi.fn();
+  const voice = new VoiceController({
+    session: async () => ({ token: 'ek_test', callsUrl: 'https://example.test/calls' }),
+    sessionConfig: () => [],
+    onEvent: (e) => events.push(e),
+    onError,
+    ...options,
+  });
+  const connecting = voice.connect();
+  connecting.catch(() => {});
+  return { voice, events, onError, connecting };
+}
+
+test('a session mint that never answers fails at the deadline, aborted, and the connect ends as a failed one', async () => {
+  let mint: ReturnType<typeof neverAnswers> | undefined;
+  const { events, onError, connecting } = timing({ session: (signal) => (mint = neverAnswers(signal)).promise });
+  await vi.advanceTimersByTimeAsync(19_999);
+  expect(events.some((e) => e.type === 'error')).toBe(false);
+  await vi.advanceTimersByTimeAsync(1);
+  const error = await connecting.then(() => null, (e) => e);
+  expect(error).toBeInstanceOf(ConnectTimeoutError);
+  expect(error).toMatchObject({ step: 'session', afterMs: 20_000 });
+  expect(mint!.seen.aborted).toBe(true);
+  expect(events.at(-1)).toEqual({
+    type: 'error', code: 'connect_timeout', step: 'session', fatal: true,
+    message: 'Voice connect step "session" got no answer within 20000 ms',
+  });
+  expect(onError).toHaveBeenCalledWith(error);
+  expect(FakeTrack.made[0].readyState).toBe('ended');
+  expect(FakePeerConnection.last!.closed).toBe(true);
+});
+
+test('a voice-service call that never answers fails at the deadline with the request aborted', async () => {
+  let call: ReturnType<typeof neverAnswers> | undefined;
+  vi.stubGlobal('fetch', (_url: string, init: RequestInit) => (call = neverAnswers(init.signal ?? undefined)).promise);
+  const { events, connecting } = timing({});
+  await vi.advanceTimersByTimeAsync(20_000);
+  const error = await connecting.then(() => null, (e) => e);
+  expect(error).toMatchObject({ name: 'ConnectTimeoutError', step: 'answer', afterMs: 20_000 });
+  expect(call!.seen.aborted).toBe(true);
+  expect(events.at(-1)).toMatchObject({ type: 'error', code: 'connect_timeout', step: 'answer', fatal: true });
+  expect(events.some((e) => e.type === 'connect.stage' && e.stage === 'answer')).toBe(false);
+  expect(FakeTrack.made[0].readyState).toBe('ended');
+  expect(FakePeerConnection.last!.closed).toBe(true);
+});
+
+test('an answer body that never arrives counts against the same deadline', async () => {
+  let body: ReturnType<typeof neverAnswers> | undefined;
+  vi.stubGlobal('fetch', async (_url: string, init: RequestInit) => ({
+    ok: true, status: 201, text: () => (body = neverAnswers(init.signal ?? undefined)).promise,
+  }));
+  const { connecting } = timing({ connectTimeoutMs: 5_000 });
+  await vi.advanceTimersByTimeAsync(5_000);
+  await expect(connecting).rejects.toMatchObject({ step: 'answer', afterMs: 5_000 });
+  expect(body!.seen.aborted).toBe(true);
+});
+
+test('each step gets its own deadline, and a connect within them is untouched', async () => {
+  vi.stubGlobal('fetch', (_url: string) => new Promise((resolve) => setTimeout(() => resolve({ ok: true, status: 201, text: async () => 'v=0 answer' }), 15_000)));
+  const { events, connecting } = timing({
+    session: () => new Promise((resolve) => setTimeout(() => resolve({ token: 'ek_test' }), 15_000)),
+  });
+  await vi.advanceTimersByTimeAsync(30_000);
+  await expect(connecting).resolves.toBeUndefined();
+  expect(events.some((e) => e.type === 'connect.stage' && e.stage === 'answer')).toBe(true);
+  expect(events.some((e) => e.type === 'error')).toBe(false);
+});
+
+test('connectTimeoutMs 0 turns the deadline off', async () => {
+  const { events } = timing({ connectTimeoutMs: 0, session: () => new Promise<never>(() => {}) });
+  await vi.advanceTimersByTimeAsync(10 * 60_000);
+  expect(events.some((e) => e.type === 'error')).toBe(false);
 });
 
 // instructions, speech, context
@@ -259,7 +380,80 @@ test('the channel closing reports closed once and stops sending', async () => {
 test('the peer failing reports closed', async () => {
   const { peer, events } = await readyNow();
   peer.fail();
-  expect(events.at(-1)).toEqual({ type: 'closed', reason: 'peer_failed' });
+  expect(events.at(-1)).toEqual({ type: 'closed', reason: 'peer_failed', iceState: 'new', visibility: 'visible' });
+});
+
+// a dropped peer (CONTRACT §6; same tests as Swift PeerWatchTests and Kotlin PeerWatchTest)
+
+const closes = (events: VoiceEvent[]) => events.filter((e) => e.type === 'closed');
+
+test('a peer that stays disconnected past the grace ends the session, once', async () => {
+  const { voice, peer, events, closed } = await readyNow();
+  peer.ice('disconnected');
+  fakeDocument.visibilityState = 'hidden';
+  vi.advanceTimersByTime(14_999);
+  expect(closes(events)).toEqual([]);
+  expect(voice.isReady()).toBe(true);
+  vi.advanceTimersByTime(1);
+  expect(closes(events)).toEqual([{ type: 'closed', reason: 'peer_disconnected', iceState: 'disconnected', visibility: 'hidden' }]);
+  expect(closed).toHaveBeenCalledOnce();
+  expect(voice.isReady()).toBe(false);
+  peer.ice('failed');
+  expect(closes(events)).toHaveLength(1);
+});
+
+test('a peer that recovers within the grace carries on, and a later drop gets the whole grace', async () => {
+  const { voice, peer, events } = await readyNow();
+  peer.ice('disconnected');
+  vi.advanceTimersByTime(14_000);
+  peer.ice('connected');
+  vi.advanceTimersByTime(60_000);
+  expect(closes(events)).toEqual([]);
+  expect(voice.isReady()).toBe(true);
+  peer.ice('disconnected');
+  vi.advanceTimersByTime(14_999);
+  expect(closes(events)).toEqual([]);
+  vi.advanceTimersByTime(1);
+  expect(closes(events)).toHaveLength(1);
+});
+
+test('a peer that fails during the grace ends the session at once', async () => {
+  const { peer, events } = await readyNow();
+  peer.ice('disconnected');
+  vi.advanceTimersByTime(1_000);
+  peer.ice('failed');
+  expect(closes(events)).toEqual([{ type: 'closed', reason: 'peer_failed', iceState: 'failed', visibility: 'visible' }]);
+  vi.advanceTimersByTime(60_000);
+  expect(closes(events)).toHaveLength(1);
+});
+
+test('the grace is configurable, and 0 leaves the end to a failed peer', async () => {
+  const short = await readyNow({ disconnectGraceMs: 2_000 });
+  short.peer.ice('disconnected');
+  vi.advanceTimersByTime(2_000);
+  expect(closes(short.events)).toHaveLength(1);
+  const off = await readyNow({ disconnectGraceMs: 0 });
+  off.peer.ice('disconnected');
+  vi.advanceTimersByTime(10 * 60_000);
+  expect(closes(off.events)).toEqual([]);
+  off.peer.ice('failed');
+  expect(closes(off.events)).toHaveLength(1);
+});
+
+test('shutdown, reconnect and a newer connect end the grace', async () => {
+  const stopped = await readyNow();
+  stopped.peer.ice('disconnected');
+  stopped.voice.shutdown();
+  const again = await readyNow();
+  again.peer.ice('disconnected');
+  await again.voice.reconnect();
+  const newer = await readyNow();
+  newer.peer.ice('disconnected');
+  await newer.voice.connect();
+  vi.advanceTimersByTime(60_000);
+  expect(closes(stopped.events)).toEqual([{ type: 'closed', reason: 'shutdown' }]);
+  expect(closes(again.events)).toEqual([]);
+  expect(closes(newer.events)).toEqual([]);
 });
 
 test('reconnect while ready: a new peer and session, announcements kept, calls and turns dropped', async () => {
@@ -486,7 +680,7 @@ test('every hook event fires once, in order', async () => {
   channel.deliver({ type: 'session.updated', session: { instructions: 'agent' } });   // already confirmed
   channel.deliver({ type: 'input_audio_buffer.speech_started' });
   channel.deliver({ type: 'input_audio_buffer.speech_stopped' });
-  channel.deliver({ type: 'conversation.item.input_audio_transcription.completed', transcript: 'check the gate' });
+  channel.deliver({ type: 'conversation.item.input_audio_transcription.completed', item_id: 'i1', transcript: 'check the gate' });
   channel.deliver({ type: 'response.created', response: { id: 'r1' } });
   channel.deliver({ type: 'output_audio_buffer.started' });
   channel.deliver({ type: 'response.function_call_arguments.done', name: 'lookup', call_id: 'c1', arguments: '{}' });
@@ -504,7 +698,7 @@ test('every hook event fires once, in order', async () => {
     'response.refused', 'error', 'error',
   ]);
   expect(events).toContainEqual({ type: 'config.confirmed', field: 'instructions', echoes: 1 });
-  expect(events).toContainEqual({ type: 'transcript', role: 'user', text: 'check the gate' });
+  expect(events).toContainEqual({ type: 'transcript', role: 'user', text: 'check the gate', itemId: 'i1' });
   expect(events).toContainEqual({ type: 'transcript', role: 'assistant', text: 'Checking.' });
   expect(events).toContainEqual({ type: 'response.started', id: 'r1', metadata: {} });
   expect(events).toContainEqual({ type: 'response.finished', id: 'r1', status: 'completed', metadata: {} });

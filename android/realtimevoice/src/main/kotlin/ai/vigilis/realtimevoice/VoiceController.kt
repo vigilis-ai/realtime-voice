@@ -4,13 +4,8 @@ import android.content.Context
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
-import kotlinx.coroutines.withContext
-import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
-import okhttp3.Request
-import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
 import org.webrtc.AudioTrack
 import org.webrtc.DataChannel
@@ -24,7 +19,6 @@ import org.webrtc.SdpObserver
 import org.webrtc.SessionDescription
 import org.webrtc.audio.JavaAudioDeviceModule
 import java.nio.ByteBuffer
-import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
@@ -43,7 +37,16 @@ class VoiceController(
 
     private val appContext = context.applicationContext
     private val main = Handler(Looper.getMainLooper())
-    private val http = OkHttpClient.Builder().callTimeout(30, TimeUnit.SECONDS).build()
+    /** No call timeout of its own: the SDP exchange is limited by [VoiceConfig.connectTimeoutMs]. */
+    private val http = OkHttpClient.Builder().build()
+    /** Runs the connect deadline on the main looper. */
+    private val connectClock: ConnectClock = { ms, block ->
+        val runnable = Runnable(block)
+        main.postDelayed(runnable, ms)
+        ({ main.removeCallbacks(runnable) })
+    }
+    /** AudioRouting was started by the connect in progress, so a failed connect stops it. */
+    private var audioStartedByConnect = false
     private val audio = AudioRouting(appContext)
 
     private val audioDeviceModule = JavaAudioDeviceModule.builder(appContext)
@@ -63,7 +66,18 @@ class VoiceController(
     /** Whether the mic was on when the interruption began, to put it back as it was. */
     private var micOnBeforeInterruption = false
     /** The link failed during the interruption; reported when it ends, not into the call. */
-    private var lostDuringInterruption = false
+    private var lostDuringInterruption: RealtimeVoiceConnectionLoss? = null
+
+    /** Ends the session when its connection is gone (CONTRACT §6). One per peer connection. */
+    private var peerWatch: PeerWatch? = null
+    /** The step [connect] is on. */
+    private var connectStep = RealtimeVoiceConnectStep.SESSION
+    /**
+     * Why the last [connect] failed: its step, and the calls endpoint's host and HTTP status. Null
+     * while connecting and after a connect that worked.
+     */
+    var connectFailure: RealtimeVoiceConnectFailure? = null
+        private set
 
     private val audioEvents = object : AudioRouting.Events {
         override fun onInterrupted() = pauseForInterruption()
@@ -88,30 +102,55 @@ class VoiceController(
     // MARK: Connection
 
     suspend fun connect() {
-        val token = tokenProvider.ephemeralToken()
+        audioStartedByConnect = false
+        connectFailure = null
+        try {
+            establishConnection()
+        } catch (e: Throwable) {
+            // A failed connect leaves no peer connection, data channel or open mic track behind.
+            closeTransport()
+            connectFailure = RealtimeVoiceConnectFailure(connectStep, e, callsUrl)
+            throw e
+        }
+    }
+
+    private suspend fun establishConnection() {
+        connectStep = RealtimeVoiceConnectStep.SESSION
+        val token = withConnectDeadline(RealtimeVoiceConnectStep.SESSION, config.connectTimeoutMs, connectClock) {
+            tokenProvider.ephemeralToken()
+        }
         engine.mintedTranscriptionModel = tokenProvider.transcriptionModel
         if (token.isEmpty() || !token.startsWith("ek_")) throw RealtimeVoiceError.NoSessionToken
         log("Got ephemeral token (length ${token.length})")
 
-        isInterrupted = false; lostDuringInterruption = false
+        connectStep = RealtimeVoiceConnectStep.PEER
+        isInterrupted = false; lostDuringInterruption = null
         audio.start(audioEvents)
+        audioStartedByConnect = true
+        stopWatchingPeer()
+        val watch = PeerWatch(config.disconnectGraceMs, connectClock, ::connectionLost)
+        peerWatch = watch
         val pc = factory.createPeerConnection(
             PeerConnection.RTCConfiguration(
                 listOf(PeerConnection.IceServer.builder("stun:stun.l.google.com:19302").createIceServer())
             ).apply { sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN },
-            pcObserver,
+            pcObserver(watch),
         ) ?: throw RealtimeVoiceError.PeerConnectionFailed
         peerConnection = pc
 
+        connectStep = RealtimeVoiceConnectStep.MIC
         val source = factory.createAudioSource(MediaConstraints())
         localAudioTrack = factory.createAudioTrack("audio0", source).also { pc.addTrack(it, listOf("stream0")) }
 
+        connectStep = RealtimeVoiceConnectStep.OFFER
         dataChannel = pc.createDataChannel(RealtimeProtocol.DATA_CHANNEL_LABEL, DataChannel.Init().apply { ordered = true })
             ?.also { it.registerObserver(dcObserver(it)) }
 
         val offer = pc.awaitSdp { obs -> createOffer(obs, MediaConstraints()) }
         pc.awaitSet { obs -> setLocalDescription(obs, offer) }
+        connectStep = RealtimeVoiceConnectStep.ANSWER
         val answerSdp = postOffer(offer.description, token)
+        connectStep = RealtimeVoiceConnectStep.REMOTE_DESCRIPTION
         pc.awaitSet { obs -> setRemoteDescription(obs, SessionDescription(SessionDescription.Type.ANSWER, answerSdp)) }
         negotiatedMaxMessageSize = RealtimeProtocol.negotiatedMaxMessageSize(offer.description, answerSdp)
         log("Connection established; data channel limit ${negotiatedMaxMessageSize ?: "unlimited"} bytes")
@@ -129,7 +168,36 @@ class VoiceController(
         connect()
     }
 
+    /** Closes the peer connection, data channel and mic track of a connect that failed. */
+    private fun closeTransport() {
+        stopWatchingPeer()
+        localAudioTrack?.setEnabled(false)
+        dataChannel?.let { it.unregisterObserver(); it.close(); it.dispose() }
+        dataChannel = null
+        peerConnection?.dispose()
+        peerConnection = null
+        localAudioTrack = null
+        remoteAudioTrack = null
+        if (audioStartedByConnect) audio.stop()
+        audioStartedByConnect = false
+    }
+
+    private fun stopWatchingPeer() { peerWatch?.stop(); peerWatch = null }
+
+    /**
+     * The connection went away by itself: nothing more can be sent, and what waits is kept for a
+     * [reconnect], which is the app's decision. During a phone call it is held until the call ends.
+     */
+    private fun connectionLost(loss: RealtimeVoiceConnectionLoss) {
+        log("Connection lost: ${loss.reason.wireName} (ICE ${loss.iceState})")
+        engine.channelClosed()
+        if (isInterrupted) { lostDuringInterruption = loss; return }
+        listener?.onConnectionLost(loss)
+        listener?.onError(RealtimeVoiceError.ConnectionLost)
+    }
+
     private fun teardown(keepAnnouncements: Boolean, notify: Boolean) {
+        stopWatchingPeer()
         stopLevelMonitoring()
         engine.reset(keepAnnouncements)
         localAudioTrack?.setEnabled(false)
@@ -139,7 +207,7 @@ class VoiceController(
         peerConnection = null
         localAudioTrack = null
         remoteAudioTrack = null
-        isInterrupted = false; lostDuringInterruption = false
+        isInterrupted = false; lostDuringInterruption = null
         audio.stop()
         if (notify) listener?.onDisconnect()
     }
@@ -231,6 +299,7 @@ class VoiceController(
         if (peerConnection == null || isInterrupted) return
         log("Audio interrupted (call or another app): pausing")
         isInterrupted = true
+        peerWatch?.pause()   // the network often drops during a call and comes back after it
         micOnBeforeInterruption = localAudioTrack?.enabled() == true
         localAudioTrack?.setEnabled(false)
         remoteAudioTrack?.setEnabled(false)
@@ -242,36 +311,27 @@ class VoiceController(
         if (peerConnection == null || !isInterrupted) return
         isInterrupted = false
         val ice = peerConnection?.iceConnectionState()
-        val lost = lostDuringInterruption || ice == PeerConnection.IceConnectionState.FAILED ||
+        val loss = lostDuringInterruption
+        val lost = loss != null || ice == PeerConnection.IceConnectionState.FAILED ||
             ice == PeerConnection.IceConnectionState.CLOSED
-        lostDuringInterruption = false
+        lostDuringInterruption = null
         log("Audio interruption over: resuming${if (lost) " (link lost meanwhile)" else ""}")
         remoteAudioTrack?.setEnabled(true)
         if (micOnBeforeInterruption) localAudioTrack?.setEnabled(true)
+        loss?.let { listener?.onConnectionLost(it) }
         listener?.onAudioInterruptionEnded(connectionLost = lost)
+        peerWatch?.resume()
     }
     val isMuted: Boolean get() = localAudioTrack?.enabled() != true
 
     // MARK: Internals
 
-    private suspend fun postOffer(sdp: String, token: String): String = withContext(Dispatchers.IO) {
-        val url = tokenProvider.realtimeCallsUrl ?: RealtimeProtocol.DEFAULT_CALLS_URL
+    private val callsUrl: String get() = tokenProvider.realtimeCallsUrl ?: RealtimeProtocol.DEFAULT_CALLS_URL
+
+    private suspend fun postOffer(sdp: String, token: String): String {
+        val url = callsUrl
         log("Posting SDP offer to $url (${sdp.length} bytes)")
-        val req = Request.Builder().url(url)
-            .header("Authorization", "Bearer $token")
-            .post(sdp.toRequestBody("application/sdp".toMediaType()))
-            .build()
-        val resp = try { http.newCall(req).execute() } catch (e: Exception) {
-            log("Network error: $e"); throw RealtimeVoiceError.OpenAIConnectionFailed
-        }
-        resp.use {
-            val body = it.body.string()
-            if (!it.isSuccessful) {
-                val isJson = it.header("Content-Type")?.contains("application/json") == true
-                throw RealtimeVoiceError.OpenAIConnectionFailedWithDetails(it.code, RealtimeProtocol.errorMessage(body, isJson))
-            }
-            body.ifEmpty { throw RealtimeVoiceError.InvalidSdp }
-        }
+        return exchangeOffer(http, url, sdp, token, config.connectTimeoutMs, connectClock, ::log)
     }
 
     private fun sendEvent(event: JSONObject) {
@@ -345,19 +405,11 @@ class VoiceController(
         listener?.onInputLevel(0f)
     }
 
-    private val pcObserver = object : PeerConnection.Observer {
+    private fun pcObserver(watch: PeerWatch) = object : PeerConnection.Observer {
         override fun onSignalingChange(state: PeerConnection.SignalingState) { log("Signaling: $state") }
         override fun onIceConnectionChange(state: PeerConnection.IceConnectionState) {
             log("ICE: $state")
-            if (state == PeerConnection.IceConnectionState.FAILED || state == PeerConnection.IceConnectionState.DISCONNECTED) {
-                main.post {
-                    // During a call the network often drops and comes back: hold it until the call
-                    // ends, then the app reconnects if it's still gone (onAudioInterruptionEnded).
-                    if (isInterrupted) lostDuringInterruption = lostDuringInterruption ||
-                        state == PeerConnection.IceConnectionState.FAILED
-                    else listener?.onError(RealtimeVoiceError.ConnectionLost)
-                }
-            }
+            main.post { watch.iceChanged(state.name.lowercase()) }   // the names are W3C's, in capitals
         }
         override fun onConnectionChange(state: PeerConnection.PeerConnectionState) {
             log("Connection: $state")

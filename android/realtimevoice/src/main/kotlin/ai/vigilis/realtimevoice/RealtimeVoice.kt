@@ -45,6 +45,29 @@ interface RealtimeVoiceListener {
      * log or count ([RealtimeVoiceNotice], CONTRACT §6). The engine has already acted.
      */
     fun onNotice(notice: RealtimeVoiceNotice) {}
+    /**
+     * The connection is gone and the session with it: ICE failed, or stayed disconnected past
+     * [VoiceConfig.disconnectGraceMs] (CONTRACT §6). Says which, and the ICE state. Once per
+     * connection, just before [onError] gets [RealtimeVoiceError.ConnectionLost] for the same loss
+     * ([onAudioInterruptionEnded] instead, when the loss came during an interruption). The app
+     * decides whether to [VoiceController.reconnect].
+     */
+    fun onConnectionLost(loss: RealtimeVoiceConnectionLoss) {}
+}
+
+/** How a connection was lost (CONTRACT §6). */
+data class RealtimeVoiceConnectionLoss(
+    val reason: Reason,
+    /** The ICE connection state at that moment, by its W3C name. */
+    val iceState: String,
+) {
+    /** [wireName]: as on the web engine's `closed` event. */
+    enum class Reason(val wireName: String) {
+        /** ICE gave up on the connection. */
+        PEER_FAILED("peer_failed"),
+        /** ICE stayed disconnected past [VoiceConfig.disconnectGraceMs]. */
+        PEER_DISCONNECTED("peer_disconnected"),
+    }
 }
 
 /**
@@ -137,6 +160,21 @@ data class VoiceConfig(
     val maxToolOutputChars: Int = 50_000,
     val systemSpeakDirectivePrefix: String =
         "[System directive — not from the user] Say this to the user naturally: ",
+    /**
+     * How long each network step of [VoiceController.connect] may take: the token mint, then the
+     * SDP exchange with the calls URL, answer body included. Past it the step is cancelled and the
+     * connect throws [RealtimeVoiceConnectTimeout]. 0 or less: no limit. Default 20,000 (CONTRACT §6).
+     */
+    val connectTimeoutMs: Int = 20_000,
+    /**
+     * How long ICE may stay disconnected before the session ends
+     * ([RealtimeVoiceConnectionLoss.Reason.PEER_DISCONNECTED]). A brief drop (a network handoff)
+     * recovers by itself and ends nothing. 0 or less: only a failed connection ends it. Default
+     * 15,000 (CONTRACT §6).
+     */
+    val disconnectGraceMs: Int = 15_000,
+    /** What the assistant is handed when a tool times out (JSON text). */
+    val toolTimeoutOutput: String = RealtimeProtocol.TOOL_TIMEOUT_OUTPUT,
 ) {
     companion object {
         /** Whether a transcription model takes `keywords`. */
@@ -148,6 +186,49 @@ data class VoiceConfig(
 /** An event bigger than the data channel's negotiated limit: refused rather than silently dropped. */
 class RealtimeVoiceMessageTooLarge(val eventType: String, val bytes: Int, val limit: Int) :
     Exception("Voice setup was too large to send ($bytes bytes; the connection carries $limit)")
+
+/**
+ * A step of [VoiceController.connect], named as on the web engine ([wireName]). [SESSION] (the
+ * token mint, [EphemeralTokenProvider.ephemeralToken]) and [ANSWER] (the SDP exchange with the
+ * calls URL) are the network steps, the only ones that can time out.
+ */
+enum class RealtimeVoiceConnectStep(val wireName: String) {
+    /** Creating the peer connection. */
+    PEER("peer"),
+    /** Opening the mic track. */
+    MIC("mic"),
+    /** Creating the SDP offer. */
+    OFFER("offer"),
+    SESSION("session"),
+    ANSWER("answer"),
+    /** Applying the SDP answer. */
+    REMOTE_DESCRIPTION("remote_description"),
+}
+
+/** Why the last connect failed ([VoiceController.connectFailure], CONTRACT §6). */
+class RealtimeVoiceConnectFailure internal constructor(
+    val step: RealtimeVoiceConnectStep,
+    /** What [VoiceController.connect] threw. */
+    val error: Throwable,
+    callsUrl: String,
+) {
+    /** The calls endpoint's host, when the `answer` step failed. */
+    val host: String? = if (step == RealtimeVoiceConnectStep.ANSWER) {
+        runCatching { java.net.URI(callsUrl).authority }.getOrNull() ?: callsUrl
+    } else null
+    /** The calls endpoint's HTTP status, when it answered outside 2xx. */
+    val httpStatus: Int? = (error as? RealtimeVoiceError.OpenAIConnectionFailedWithDetails)?.status
+    /** The step ran past [VoiceConfig.connectTimeoutMs]. */
+    val timedOut: Boolean get() = error is RealtimeVoiceConnectTimeout
+}
+
+/**
+ * A connect step got no answer within [VoiceConfig.connectTimeoutMs]; [VoiceController.connect]
+ * throws it after cancelling the step and closing the peer connection. Not a [RealtimeVoiceError],
+ * so adding it does not break a consumer's exhaustive `when`.
+ */
+class RealtimeVoiceConnectTimeout(val step: RealtimeVoiceConnectStep, val afterMs: Int) :
+    Exception("Voice connect step \"${step.wireName}\" got no answer within $afterMs ms")
 
 sealed class RealtimeVoiceError(message: String) : Exception(message) {
     object NoSessionToken : RealtimeVoiceError("Failed to get session token")
