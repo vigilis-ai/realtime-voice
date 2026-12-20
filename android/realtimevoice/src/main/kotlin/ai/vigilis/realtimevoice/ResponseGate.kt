@@ -54,6 +54,9 @@ class ResponseGate {
 
     /** The data channel is open and the session configured. */
     var ready = false
+        set(value) { field = value; if (value) wasReady = true }
+    /** This session was ready at some point: what waits may belong to its conversation. */
+    private var wasReady = false
     var isActive = false
         private set
     val queue = ArrayDeque<Item>()
@@ -207,7 +210,19 @@ class ResponseGate {
         ready = false; isActive = false; queue.clear(); inFlight = null
         currentId = null; currentMetadata = emptyMap(); withdrawn.clear(); cancellation = null
         pendingCalls.clear(); abandonedCalls.clear(); continuationOwed = false; personTurn = false
+        wasReady = false
+        speechStops++   // an old session's grace timer does nothing
         queue.addAll(kept)
+    }
+
+    /**
+     * A new connection replaces this one (connect). As on a reconnect if the session had been ready;
+     * else everything waiting was asked for before any session, and stays.
+     */
+    fun replaceConnection() {
+        val waiting = if (wasReady) null else queue.toList()
+        reset(keepAnnouncements = true)
+        if (waiting != null) { queue.clear(); queue.addAll(waiting) }
     }
 
     private fun carries(item: Item, tag: Map<String, String>) =

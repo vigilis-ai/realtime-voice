@@ -736,6 +736,20 @@ test('connect on a live connection drops the old conversation and keeps its anno
   expect(sent.filter((e) => e.type !== 'session.update')).toEqual([{ type: 'response.create', response: { instructions: 'ALERT' } }]);
 });
 
+test('what an unready session started does not hold the next one, and what waited stays', async () => {
+  const { voice, channel } = await opened();   // open, not ready
+  voice.speak('hello');
+  channel.deliver({ type: 'response.created', response: { id: 'r1' } });
+  channel.deliver({ type: 'response.function_call_arguments.done', name: 'lookup', call_id: 'c1', arguments: '{}' });
+  await voice.connect();
+  const sent: any[] = [];
+  const fresh = FakePeerConnection.last!.channel;
+  fresh.sink = (e) => sent.push(e);
+  fresh.open();
+  vi.advanceTimersByTime(1500);
+  expect(sent.map((e) => e.type).slice(-2)).toEqual(['conversation.item.create', 'response.create']);
+});
+
 test('a turn asked for before the first connection survives a failed connect', async () => {
   const voice = new VoiceController({ session: async () => ({ token: 'ek' }), sessionConfig: () => [] });
   voice.speak('hello');

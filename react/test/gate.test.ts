@@ -224,3 +224,17 @@ test('a shutdown drops everything', () => {
   gate.reset();
   expect(gate.queue).toEqual([]);
 });
+
+test("an old session's grace timer leaves the new person's turn alone", () => {
+  const gate = new ResponseGate();
+  gate.ready = true;
+  gate.handle('input_audio_buffer.speech_started', {});
+  const old = gate.speechStopped();
+  gate.reset(true);
+  gate.ready = true;
+  gate.handle('input_audio_buffer.speech_started', {});
+  expect(gate.submit({ kind: 'instructions', text: 'ALERT' })).toBeNull();
+  expect(gate.personTurnOver(old)).toBeNull();
+  gate.speechStopped();   // the new person's own stop has a stamp of its own
+  expect(gate.personTurnOver(old)).toBeNull();
+});

@@ -45,9 +45,6 @@ class VoiceEngine(
     var connectionReady = false
         private set(value) { field = value; gate.ready = value }
 
-    /** The session was ready: the gate and tool calls hold its conversation until [reset]. */
-    private var conversing = false
-
     val hasActiveResponse: Boolean get() = gate.isActive
 
     // MARK: App requests
@@ -188,7 +185,6 @@ class VoiceEngine(
      */
     fun channelReady(): String? {
         connectionReady = true
-        conversing = true
         sendPendingContext()
         return pendingInstructionsUpdate.also { pendingInstructionsUpdate = null }
     }
@@ -208,7 +204,15 @@ class VoiceEngine(
      * reconnect; what waits for a first connection stays.
      */
     fun replaceConnection() {
-        if (conversing) reset(keepAnnouncements = true) else connectionReady = false
+        connectionReady = false
+        gate.replaceConnection()
+        dropCalls()
+    }
+
+    /** Forgets the old session's tool calls and echo check: a new session has none of them. */
+    private fun dropCalls() {
+        toolNames.clear()
+        echoEpoch++
     }
 
     /**
@@ -218,10 +222,8 @@ class VoiceEngine(
      */
     fun reset(keepAnnouncements: Boolean = false) {
         connectionReady = false
-        conversing = false
         gate.reset(keepAnnouncements)
-        toolNames.clear()
-        echoEpoch++   // a pending echo check is for the old session
+        dropCalls()
         if (!keepAnnouncements) { pendingInstructionsUpdate = null; pendingContext.clear() }
     }
 

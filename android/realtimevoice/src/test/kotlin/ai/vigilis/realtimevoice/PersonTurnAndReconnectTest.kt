@@ -84,6 +84,30 @@ class PersonTurnAndReconnectTest {
         assertEquals(listOf("response.create"), replacedSent)
     }
 
+    @Test fun whatAnUnreadySessionStartedDoesNotHoldTheNextOneAndWhatWaitedStays() {
+        val engine = replacedEngine()
+        engine.speak("hello")
+        engine.handleMessage(org.json.JSONObject("""{"type":"response.created","response":{"id":"r1"}}"""))
+        engine.handleMessage(org.json.JSONObject(
+            """{"type":"response.function_call_arguments.done","name":"lookup","call_id":"c1","arguments":"{}"}"""))
+        engine.replaceConnection()
+        engine.channelReady()
+        engine.processPendingSpeech()
+        assertEquals(listOf("conversation.item.create", "response.create"), replacedSent)
+    }
+
+    @Test fun anOldSessionsGraceTimerLeavesTheNewPersonsTurnAlone() {
+        val gate = ResponseGate()
+        gate.ready = true
+        gate.handle("input_audio_buffer.speech_started", org.json.JSONObject())
+        val old = gate.speechStopped()
+        gate.reset(keepAnnouncements = true)
+        gate.ready = true
+        gate.handle("input_audio_buffer.speech_started", org.json.JSONObject())
+        assertEquals(null, gate.submit(ResponseGate.Item.Instructions("ALERT")))
+        assertEquals(null, gate.personTurnOver(old))
+    }
+
     @Test fun aTurnAskedForBeforeTheFirstConnectionSurvivesAFailedConnect() {
         val engine = replacedEngine()
         engine.speak("hello")
