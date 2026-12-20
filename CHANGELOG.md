@@ -16,7 +16,9 @@ All three engines (CONTRACT §6). Nothing existing was removed or renamed.
   the reason and ICE state.
 - **Tool timeout output.** `toolTimeoutOutput` replaces what the assistant is handed when a tool
   times out.
-- **Web:** the `transcript` event carries its `itemId`.
+- **Web:** the `transcript` event carries its `itemId`; `onToolCall` gets the raw argument text as a
+  4th parameter, so arguments that don't parse can be told apart; `peerConnection` is readable, for
+  stats and diagnostics only.
 
 ## 1.0.0 (2026-12-12)
 

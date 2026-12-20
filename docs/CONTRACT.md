@@ -24,7 +24,8 @@ authoritative here; each client implements it natively.
 ## 3. Tool execution (consuming-app-owned)
 The kit surfaces tool calls; the **app** executes them against its backend and returns a
 string result. This is where the app's own reads and writes happen, so all state stays with the
-app's backend.
+app's backend. Arguments that don't parse: web raises the call with empty arguments and the raw text
+as `onToolCall`'s 4th parameter (web only); Swift and Kotlin don't raise it.
 
 ## 4. Observation (engine-owned, same shape across platforms)
 Every client exposes two read-only hooks so an app can measure its sessions in its own code:

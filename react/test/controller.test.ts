@@ -342,7 +342,7 @@ test('a tool call reaches the app with parsed arguments, and every event reaches
   const seen: string[] = [];
   const { channel } = await readyNow({ onToolCall: (...a) => calls.push(a), onServerEvent: (e) => seen.push(e.type) });
   channel.deliver({ type: 'response.function_call_arguments.done', name: 'lookup', call_id: 'c1', arguments: '{"site":"A"}' });
-  expect(calls).toEqual([['lookup', 'c1', { site: 'A' }]]);
+  expect(calls).toEqual([['lookup', 'c1', { site: 'A' }, '{"site":"A"}']]);
   expect(seen).toEqual(['response.function_call_arguments.done']);
 });
 
@@ -501,6 +501,33 @@ test('events from the old connection after a reconnect do nothing', async () => 
   await voice.reconnect();
   channel.deliver({ type: 'response.function_call_arguments.done', name: 'lookup', call_id: 'c1', arguments: '{}' });
   expect(calls).toEqual([]);
+});
+
+// tool arguments and the peer, for the app
+
+test('a tool call carries its raw arguments, and args are {} when they do not parse', async () => {
+  const onToolCall = vi.fn();
+  const { channel } = await readyNow({ onToolCall });
+  const call = (callId: string, args?: string) =>
+    channel.deliver({ type: 'response.function_call_arguments.done', name: 'lookup', call_id: callId, arguments: args });
+  call('c1', '{"gate":4}');
+  call('c2', '{"gate":');
+  call('c3');
+  expect(onToolCall.mock.calls).toEqual([
+    ['lookup', 'c1', { gate: 4 }, '{"gate":4}'],
+    ['lookup', 'c2', {}, '{"gate":'],
+    ['lookup', 'c3', {}, ''],
+  ]);
+});
+
+test('peerConnection is the current peer: replaced by a reconnect, null after shutdown', async () => {
+  const { voice, peer } = await readyNow();
+  expect(voice.peerConnection).toBe(peer);
+  await voice.reconnect();
+  expect(voice.peerConnection).not.toBe(peer);
+  expect(voice.peerConnection).toBe(FakePeerConnection.last);
+  voice.shutdown();
+  expect(voice.peerConnection).toBeNull();
 });
 
 // mic recovery

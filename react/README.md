@@ -57,6 +57,10 @@ size payloads against, `localStream` the mic. `onEvent` carries everything the e
 
 ## Differences from Swift and Kotlin
 
+- **`onToolCall` also gets the raw argument text** (4th parameter). When it doesn't parse, `args` is
+  `{}`: check it before running a tool that writes. Swift and Kotlin don't raise a tool call whose
+  arguments don't parse; the raw text is on the server event there.
+- **`peerConnection` is readable**, for stats and diagnostics only; the engine owns it.
 - **The app builds the session payloads.** Swift and Kotlin build them from `VoiceConfig`. On web
   the engine merges the transcription vocabulary and the mint's model into the app's
   `audio.input.transcription`, and `updateTranscription` resends that whole `audio.input`.
