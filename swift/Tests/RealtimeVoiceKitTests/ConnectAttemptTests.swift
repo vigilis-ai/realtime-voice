@@ -148,6 +148,44 @@ final class ConnectAttemptTests: XCTestCase {
         XCTAssertEqual(sent, ["conversation.item.create", "response.create"])
     }
 
+    private final class Errors: RealtimeVoiceDelegate {
+        var count = 0
+        func realtimeVoice(_ controller: VoiceController, didReceiveTranscript text: String, isResponse: Bool) {}
+        func realtimeVoiceDidStartSpeaking(_ controller: VoiceController) {}
+        func realtimeVoiceDidStopSpeaking(_ controller: VoiceController) {}
+        func realtimeVoiceDidConnect(_ controller: VoiceController) {}
+        func realtimeVoice(_ controller: VoiceController, didFailWithError error: Error) { count += 1 }
+        func realtimeVoiceDidDisconnect(_ controller: VoiceController) {}
+        func realtimeVoice(_ controller: VoiceController, didReceiveToolCall name: String, callId: String, arguments: [String: Any]) {}
+    }
+
+    func testAnErrorOfAClosedChannelIsNotReported() async throws {
+        let controller = self.controller
+        let errors = Errors()
+        controller.delegate = errors
+        let connecting = Task { try await controller.connect() }
+        try await tokens.mints.reached(1)
+        tokens.mints.settle(0, .success("ek_test"))
+        try await exchanges.reached(1)
+        let channel = try XCTUnwrap(controller.dataChannelForTesting)
+        await MainActor.run { controller.report(Boom(), from: channel) }
+        XCTAssertEqual(errors.count, 1)
+        await MainActor.run {
+            // Reported from another thread, so delivery waits for main, which shuts down first.
+            let reported = DispatchSemaphore(value: 0)
+            DispatchQueue.global().async {
+                controller.report(Boom(), from: channel)
+                reported.signal()
+            }
+            XCTAssertEqual(reported.wait(timeout: .now() + 2), .success)
+            controller.shutdown()
+        }
+        await MainActor.run {}
+        XCTAssertEqual(errors.count, 1)
+        exchanges.settle(0, .failure(Boom()))
+        await assertTakenOver(connecting)
+    }
+
     func testAnOldSessionsGraceTimerLeavesTheNewPersonsTurnAlone() {
         var gate = ResponseGate()
         gate.ready = true
