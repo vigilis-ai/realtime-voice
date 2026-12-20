@@ -557,6 +557,13 @@ public final class VoiceController: NSObject {
         return String(data: data, encoding: .utf8) ?? #"{"error":"Tool result discarded"}"#
     }
 
+    /// Hands the app an error on the main thread. Never in place from another one: the caller may
+    /// hold `transportLock`, which the app's own calls take.
+    func report(_ error: Error) {
+        let deliver: () -> Void = { self.delegate?.realtimeVoice(self, didFailWithError: error) }
+        if Thread.isMainThread { deliver() } else { DispatchQueue.main.async { deliver() } }
+    }
+
     private func notify(_ notice: RealtimeVoiceNotice) {
         let deliver: () -> Void = { self.delegate?.realtimeVoice(self, didNotice: notice) }
         if Thread.isMainThread { deliver() } else { DispatchQueue.main.async { deliver() } }
@@ -869,10 +876,7 @@ public final class VoiceController: NSObject {
             let eventType = event["type"] as? String ?? "unknown"
             if let limit = negotiatedMaxMessageSize, data.count > limit {
                 print("[VoiceRTC] Refusing \(eventType): \(data.count) bytes exceeds the \(limit)-byte channel limit")
-                delegate?.realtimeVoice(
-                    self,
-                    didFailWithError: RealtimeVoiceMessageTooLarge(eventType: eventType, bytes: data.count, limit: limit)
-                )
+                report(RealtimeVoiceMessageTooLarge(eventType: eventType, bytes: data.count, limit: limit))
                 return
             }
             let buffer = RTCDataBuffer(data: data, isBinary: false)
