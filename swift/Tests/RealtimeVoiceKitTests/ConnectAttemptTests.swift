@@ -136,6 +136,30 @@ final class ConnectAttemptTests: XCTestCase {
         XCTAssertEqual(sent, ["response.create"])
     }
 
+    func testWhatAnUnreadySessionStartedDoesNotHoldTheNextOneAndWhatWaitedStays() async throws {
+        var sent: [String] = []
+        controller.outgoingEventSinkForTesting = { sent.append($0["type"] as? String ?? "") }
+        controller.speak("hello")
+        controller.injectIncomingEventForTesting(["type": "response.created", "response": ["id": "r1"]])
+        controller.injectIncomingEventForTesting(["type": "response.function_call_arguments.done", "name": "lookup", "call_id": "c1", "arguments": "{}"])
+        try await replaceConnection(mint: 0)
+        controller.markConnectionReadyForTesting()
+        controller.processPendingSpeech()
+        XCTAssertEqual(sent, ["conversation.item.create", "response.create"])
+    }
+
+    func testAnOldSessionsGraceTimerLeavesTheNewPersonsTurnAlone() {
+        var gate = ResponseGate()
+        gate.ready = true
+        _ = gate.handle(serverEvent: "input_audio_buffer.speech_started", payload: [:])
+        let old = gate.speechStopped()
+        gate.reset(keepAnnouncements: true)
+        gate.ready = true
+        _ = gate.handle(serverEvent: "input_audio_buffer.speech_started", payload: [:])
+        XCTAssertNil(gate.submit(.instructions("ALERT")))
+        XCTAssertNil(gate.personTurnOver(stamp: old))
+    }
+
     func testATurnAskedForBeforeTheFirstConnectionSurvivesAFailedConnect() async throws {
         var sent: [String] = []
         controller.outgoingEventSinkForTesting = { sent.append($0["type"] as? String ?? "") }

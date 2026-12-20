@@ -57,7 +57,11 @@ export const ACTIVE_RESPONSE_ERROR = 'conversation_already_has_active_response';
 
 export class ResponseGate {
   /** The data channel is open and the session configured. */
-  ready = false;
+  get ready(): boolean { return this.open; }
+  set ready(value: boolean) { this.open = value; if (value) this.wasReady = true; }
+  private open = false;
+  /** This session was ready at some point: what waits may belong to its conversation. */
+  private wasReady = false;
   private active = false;
   private items: GateItem[] = [];
   /** The last item sent, until its response is accounted for: what to resend if refused. */
@@ -225,10 +229,22 @@ export class ResponseGate {
     return this.next();
   }
 
+  /**
+   * A new connection replaces this one (`connect()`). As on a reconnect if the session had been
+   * ready; else everything waiting was asked for before any session, and stays.
+   */
+  replaceConnection(): void {
+    const waiting = this.wasReady ? null : this.items;
+    this.reset(true);
+    if (waiting) this.items = waiting;
+  }
+
   /** The connection was shut down, or a new one replaces it. `keepAnnouncements`: instructions and reads still waiting survive (a reconnect). */
   reset(keepAnnouncements = false): void {
     const kept = keepAnnouncements ? this.items.filter((i) => i.kind === 'instructions' || i.kind === 'read') : [];
     this.ready = false;
+    this.wasReady = false;
+    this.speechStops += 1;   // an old session's grace timer does nothing
     this.active = false;
     this.items = kept;
     this.inFlight = null;
@@ -239,7 +255,6 @@ export class ResponseGate {
     this.abandoned = new Set();
     this.owed = false;
     this.person = false;
-    this.speechStops = 0;
   }
 }
 

@@ -59,7 +59,9 @@ struct ResponseGate {
     }
 
     /// The data channel is open and the session configured.
-    var ready = false
+    var ready = false { didSet { if ready { wasReady = true } } }
+    /// This session was ready at some point: what waits may belong to its conversation.
+    private var wasReady = false
     private(set) var isActive = false
     private(set) var queue: [Item] = []
     /// The last item sent, until its response is accounted for: what to resend if refused.
@@ -240,8 +242,18 @@ struct ResponseGate {
             default: return false
             }
         } : []
+        let stops = speechStops
         self = ResponseGate()
         queue = kept
+        speechStops = stops + 1   // an old session's grace timer does nothing
+    }
+
+    /// A new connection replaces this one (`connect()`). As on a reconnect if the session had been
+    /// ready; else everything waiting was asked for before any session, and stays.
+    mutating func replaceConnection() {
+        let waiting = wasReady ? nil : queue
+        reset(keepAnnouncements: true)
+        if let waiting { queue = waiting }
     }
 
     static func isActiveResponseError(_ payload: [String: Any]) -> Bool {
