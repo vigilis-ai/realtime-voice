@@ -61,8 +61,12 @@ export interface VoiceControllerOptions {
   /** Re-acquire the mic and resume playback after the OS interrupts the audio route. Default true. */
   recoverAudioRoute?: boolean;
 
-  /** The model asked for a tool. Reply with `sendToolResult(callId, output)`; the engine times it out. */
-  onToolCall?: (name: string, callId: string, args: Record<string, any>) => void;
+  /**
+   * The model asked for a tool. Reply with `sendToolResult(callId, output)`; the engine times it out.
+   * `rawArguments` is the argument text as the model sent it: when it doesn't parse, `args` is `{}`,
+   * so check it before running a tool that writes.
+   */
+  onToolCall?: (name: string, callId: string, args: Record<string, any>, rawArguments: string) => void;
   /** Every event the server sent, after the engine handled it. Observation only. */
   onServerEvent?: (event: RealtimeEvent) => void;
   /** What the engine did and saw, for the app's telemetry and logs. Observation only. */
@@ -772,7 +776,7 @@ export class VoiceController {
         if (timeoutMs > 0) call.timer = setTimeout(() => this.toolCallTimedOut(callId, timeoutMs), timeoutMs);
         this.calls.set(callId, call);
         this.emit({ type: 'tool.started', name, callId });
-        this.call(() => this.options.onToolCall?.(name, callId, args));
+        this.call(() => this.options.onToolCall?.(name, callId, args, message.arguments ?? ''));
         break;
       }
       case 'input_audio_buffer.speech_started':
@@ -899,6 +903,9 @@ export class VoiceController {
 
   /** The mic stream going out (for the app's level meter). */
   get localStream(): MediaStream | null { return this.stream; }
+
+  /** The current peer connection, null when there is none. For stats and diagnostics only; the engine owns it. */
+  get peerConnection(): RTCPeerConnection | null { return this.peer; }
 
   // MARK: microphone
 
