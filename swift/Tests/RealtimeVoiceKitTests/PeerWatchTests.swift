@@ -176,6 +176,20 @@ final class PeerWatchTests: XCTestCase {
         }
     }
 
+    func testAnErrorFromAnotherThreadIsDeliveredOnMainWithoutHoldingItsCaller() {
+        let (controller, recorder) = controller()
+        // Main is blocked until the report returns, so it must not wait for main.
+        let returned = DispatchSemaphore(value: 0)
+        DispatchQueue.global().async {
+            controller.report(RealtimeVoiceError.invalidSDP)
+            returned.signal()
+        }
+        XCTAssertEqual(returned.wait(timeout: .now() + 2), .success)
+        XCTAssertEqual(recorder.seen, [])
+        settleMain()
+        XCTAssertEqual(recorder.seen, ["invalidSDP"])
+    }
+
     // MARK: connect failure
 
     func testARefusedOfferGivesItsStepStatusAndHost() {
