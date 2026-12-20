@@ -557,10 +557,14 @@ public final class VoiceController: NSObject {
         return String(data: data, encoding: .utf8) ?? #"{"error":"Tool result discarded"}"#
     }
 
-    /// Hands the app an error on the main thread. Never in place from another one: the caller may
+    /// Hands the app an error of `channel` on the main thread, unless the channel was replaced or
+    /// closed by then: the app would take it for the new session's. Never in place from another one: the caller may
     /// hold `transportLock`, which the app's own calls take.
-    func report(_ error: Error) {
-        let deliver: () -> Void = { self.delegate?.realtimeVoice(self, didFailWithError: error) }
+    func report(_ error: Error, from channel: RTCDataChannel?) {
+        let deliver: () -> Void = {
+            guard channel === self.dataChannel else { return }
+            self.delegate?.realtimeVoice(self, didFailWithError: error)
+        }
         if Thread.isMainThread { deliver() } else { DispatchQueue.main.async { deliver() } }
     }
 
@@ -876,7 +880,7 @@ public final class VoiceController: NSObject {
             let eventType = event["type"] as? String ?? "unknown"
             if let limit = negotiatedMaxMessageSize, data.count > limit {
                 print("[VoiceRTC] Refusing \(eventType): \(data.count) bytes exceeds the \(limit)-byte channel limit")
-                report(RealtimeVoiceMessageTooLarge(eventType: eventType, bytes: data.count, limit: limit))
+                report(RealtimeVoiceMessageTooLarge(eventType: eventType, bytes: data.count, limit: limit), from: dataChannel)
                 return
             }
             let buffer = RTCDataBuffer(data: data, isBinary: false)
@@ -1129,6 +1133,9 @@ public final class VoiceController: NSObject {
     func setMintedTranscriptionModelForTesting(_ model: String?) {
         mintedTranscriptionModel = model
     }
+
+    /// The data channel in use.
+    var dataChannelForTesting: RTCDataChannel? { dataChannel }
 
     /// The peer connection in use.
     var peerConnectionForTesting: RTCPeerConnection? { peerConnection }

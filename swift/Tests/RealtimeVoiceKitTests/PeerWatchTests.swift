@@ -181,7 +181,7 @@ final class PeerWatchTests: XCTestCase {
         // Main is blocked until the report returns, so it must not wait for main.
         let returned = DispatchSemaphore(value: 0)
         DispatchQueue.global().async {
-            controller.report(RealtimeVoiceError.invalidSDP)
+            controller.report(RealtimeVoiceError.invalidSDP, from: nil)
             returned.signal()
         }
         XCTAssertEqual(returned.wait(timeout: .now() + 2), .success)
