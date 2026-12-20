@@ -83,7 +83,11 @@ engine's.
 All three engines answer a tool that never returns (30 s), replace an output too big for the
 channel with a short notice (50,000 characters), and check that the session config was
 accepted. Each raises a notice for the app to report. Swift and Kotlin also take the
-transcription vocabulary (prompt, keywords) and can update it mid-session. See CONTRACT §6.
+transcription vocabulary (prompt, keywords) and can update it mid-session. Each network step of
+`connect()` (the token mint, then the SDP exchange) has a 20 s limit, `connectTimeoutMs`: a step
+that runs past it is cancelled and the connect fails. `connectFailure` names the step of any failed
+connect, with the calls endpoint's host and HTTP status. A connection that drops has 15 s to
+recover, `disconnectGraceMs`, before the session ends. See CONTRACT §6.
 
 ## Publishing (per ecosystem — there is no unified publish)
 

@@ -79,6 +79,13 @@ class SafeguardTest {
         assertEquals(listOf(RealtimeVoiceNotice.ToolTimedOut("lookup", "c1", 5_000)), notices)
     }
 
+    @Test fun theTimeoutOutputIsConfigurable() {
+        make(VoiceConfig("agent", toolTimeoutOutput = """{"error":"No answer yet"}"""))
+        toolCall("c1")
+        fire(30_000)
+        assertEquals(listOf("""{"error":"No answer yet"}"""), outputs)
+    }
+
     // oversized output
 
     @Test fun anOutputOverTheLimitIsReplacedByADiscardNotice() {

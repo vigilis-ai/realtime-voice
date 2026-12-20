@@ -60,7 +60,7 @@ final class SafeguardTests: XCTestCase {
         make()
         toolCall("c1")
         fire(30)
-        XCTAssertEqual(outputs.map(\.output), [VoiceController.toolTimeoutOutput])
+        XCTAssertEqual(outputs.map(\.output), [VoiceConfig.defaultToolTimeoutOutput])
         XCTAssertEqual(notices, [.toolTimedOut(name: "lookup", callId: "c1", afterMs: 30_000)])
         XCTAssertTrue(sent.contains { $0["type"] as? String == "response.create" }, "the assistant goes on to say so")
         // The real result, late, is dropped: the call was answered.
@@ -82,6 +82,13 @@ final class SafeguardTests: XCTestCase {
         toolCall("c1")
         fire(5)
         XCTAssertEqual(notices, [.toolTimedOut(name: "lookup", callId: "c1", afterMs: 5_000)])
+    }
+
+    func testTheTimeoutOutputIsConfigurable() {
+        make(VoiceConfig(instructions: "agent", toolTimeoutOutput: #"{"error":"No answer yet"}"#))
+        toolCall("c1")
+        fire(30)
+        XCTAssertEqual(outputs.map(\.output), [#"{"error":"No answer yet"}"#])
     }
 
     // MARK: oversized output

@@ -99,8 +99,35 @@ All three engines protect a session the same way. Each
 raises a **notice**: Swift `RealtimeVoiceDelegate.realtimeVoice(_:didNotice:)`, Kotlin
 `RealtimeVoiceListener.onNotice`, web `onNotice`. All optional; the app decides what to report.
 - **Tool timeout.** A call with no result after `toolTimeoutMs` (default 30,000; 0 or less turns it
-  off) is answered with `{"error":"Tool execution failed"}` and the assistant goes on. A late result is
+  off) is answered with `toolTimeoutOutput` (default `{"error":"Tool execution failed"}`) and the
+  assistant goes on. A late result is
   dropped. Notice: `toolTimedOut(name, callId, afterMs)`.
+- **Connect timeout.** Each network step of `connect()` has `connectTimeoutMs` (default 20,000; 0
+  or less turns it off): `session`, the token mint (Swift and Kotlin `ephemeralToken()`, web
+  `session()`), then `answer`, the SDP exchange with the calls URL, answer body included (it ends at
+  web's `connect.stage` `answer`). Past it the step is cancelled (the HTTP request aborted; web
+  passes `session()` an `AbortSignal`), the peer connection and mic are closed, and the connect
+  fails like any failed connect, naming the step: Swift and Kotlin throw
+  `RealtimeVoiceConnectTimeout(step, afterMs)`; web rejects with `ConnectTimeoutError(step, afterMs)`,
+  calls `onError` and raises `error` with code `connect_timeout`, `fatal: true` and the `step`. Not a
+  notice: the engine has not kept anything going, so the app must see the connect fail.
+- **Connect failure.** A failed `connect()` throws the error as it is, and `connectFailure` on the
+  controller says where it happened: the `step` (`peer`, `mic`, `offer`, `session`, `answer` or
+  `remote_description`), whether it timed out, and for `answer` the calls endpoint's host and, when
+  it answered outside 2xx, its HTTP status. It is empty while connecting and after a connect that
+  worked. Web also puts the step, host and status on the fatal `error` event, and rejects with
+  `CallsEndpointError(status, host)` when the endpoint refuses the offer. On web the mic and the
+  offer come before `session`; on Swift and Kotlin the token comes first.
+- **Dropped connection.** An ICE state of `failed` ends the session at once. `disconnected` often
+  recovers by itself (a network handoff), so it ends the session only when it lasts
+  `disconnectGraceMs` (default 15,000; 0 or less: only `failed` ends it). Recovering within the
+  grace ends nothing, and the next drop gets the whole grace. Shutdown, a reconnect and a newer
+  connect end the grace. A lost connection is reported once, with the reason (`peer_failed` or
+  `peer_disconnected`) and the ICE state: web's `closed` event, which also has the page's visibility,
+  then `onClosed`; Swift `didLoseConnection` and Kotlin `onConnectionLost`, each followed by the
+  connection-lost error. The engine then sends nothing more and keeps what `reconnect()` keeps; the
+  app decides whether to reconnect. On Android a drop during a phone call isn't counted until the
+  call ends.
 - **Oversized output.** A result over `maxToolOutputChars` (default 50,000, UTF-16 length) is not
   sent. In its place: `{"error":"Tool result exceeded the realtime channel size limit and was
   discarded.","hint":"Ask the user to narrow the request, or call a smaller-scoped tool.",

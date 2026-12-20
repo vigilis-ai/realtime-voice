@@ -42,6 +42,11 @@ public protocol RealtimeVoiceDelegate: AnyObject {
     /// Something the kit did by itself to keep the assistant talking, or a problem it saw, for the app to log
     /// or count (`RealtimeVoiceNotice`, CONTRACT §6). Main thread. Optional — default no-op below.
     func realtimeVoice(_ controller: VoiceController, didNotice notice: RealtimeVoiceNotice)
+    /// The connection is gone and the session with it: ICE failed, or stayed disconnected past
+    /// `VoiceConfig.disconnectGraceMs` (CONTRACT §6). Says which, and the ICE state. Once per
+    /// connection, on the main thread, just before `didFailWithError` gets `.connectionLost` for the
+    /// same loss. The app decides whether to `reconnect()`. Optional — default no-op below.
+    func realtimeVoice(_ controller: VoiceController, didLoseConnection loss: RealtimeVoiceConnectionLoss)
 }
 
 public extension RealtimeVoiceDelegate {
@@ -51,6 +56,29 @@ public extension RealtimeVoiceDelegate {
     func realtimeVoice(_ controller: VoiceController, didReceiveServerEvent event: RealtimeServerEvent) {}
     // Optional: the kit already acted; the notice is for the app's logs and metrics.
     func realtimeVoice(_ controller: VoiceController, didNotice notice: RealtimeVoiceNotice) {}
+    // Optional: `didFailWithError(.connectionLost)` follows with the same news.
+    func realtimeVoice(_ controller: VoiceController, didLoseConnection loss: RealtimeVoiceConnectionLoss) {}
+}
+
+// MARK: - Connection loss
+
+/// How a connection was lost (CONTRACT §6).
+public struct RealtimeVoiceConnectionLoss: Equatable {
+    /// Raw values as on the web engine's `closed` event.
+    public enum Reason: String {
+        /// ICE gave up on the connection.
+        case peerFailed = "peer_failed"
+        /// ICE stayed disconnected past `VoiceConfig.disconnectGraceMs`.
+        case peerDisconnected = "peer_disconnected"
+    }
+    public let reason: Reason
+    /// The ICE connection state at that moment, by its W3C name.
+    public let iceState: String
+
+    public init(reason: Reason, iceState: String) {
+        self.reason = reason
+        self.iceState = iceState
+    }
 }
 
 // MARK: - Notices
@@ -177,9 +205,20 @@ public struct VoiceConfig {
     /// How long a tool call may go without output before the kit answers it with an error
     /// (`RealtimeVoiceNotice.toolTimedOut`). Default 30 s. 0 or less: no timeout.
     public var toolTimeoutMs: Int
+    /// What the assistant is handed when a tool times out (JSON text).
+    public var toolTimeoutOutput: String
     /// The longest tool output sent as is, in UTF-16 units; longer is replaced by a discard
     /// notice (`RealtimeVoiceNotice.toolOutputDiscarded`). Default 50,000.
     public var maxToolOutputChars: Int
+    /// How long each network step of `connect()` may take: the token mint, then the SDP exchange
+    /// with the calls URL, answer body included. Past it the step is cancelled and `connect()`
+    /// throws `RealtimeVoiceConnectTimeout`. 0 or less: no limit. Default 20,000 (CONTRACT §6).
+    public var connectTimeoutMs: Int
+    /// How long ICE may stay disconnected before the session ends
+    /// (`RealtimeVoiceConnectionLoss.Reason.peerDisconnected`). A brief drop (a network handoff)
+    /// recovers by itself and ends nothing. 0 or less: only a failed connection ends it.
+    /// Default 15,000 (CONTRACT §6).
+    public var disconnectGraceMs: Int
 
     /// Prefix wrapped around `speak(_:)` text so session-level instructions stay
     /// active (vs. overriding them via response.instructions). App-neutral default.
@@ -198,6 +237,9 @@ public struct VoiceConfig {
         transcriptionKeywords: [String]? = nil,
         toolTimeoutMs: Int = 30_000,
         maxToolOutputChars: Int = 50_000,
+        connectTimeoutMs: Int = 20_000,
+        disconnectGraceMs: Int = 15_000,
+        toolTimeoutOutput: String = VoiceConfig.defaultToolTimeoutOutput,
         systemSpeakDirectivePrefix: String = "[System directive — not from the user] Say this to the user naturally: "
     ) {
         self.instructions = instructions
@@ -212,11 +254,16 @@ public struct VoiceConfig {
         self.transcriptionKeywords = transcriptionKeywords
         self.toolTimeoutMs = toolTimeoutMs
         self.maxToolOutputChars = maxToolOutputChars
+        self.connectTimeoutMs = connectTimeoutMs
+        self.disconnectGraceMs = disconnectGraceMs
+        self.toolTimeoutOutput = toolTimeoutOutput
         self.systemSpeakDirectivePrefix = systemSpeakDirectivePrefix
     }
 }
 
 public extension VoiceConfig {
+    /// Default for `toolTimeoutOutput`.
+    static let defaultToolTimeoutOutput = #"{"error":"Tool execution failed"}"#
     /// Whether a transcription model takes `keywords`.
     static func transcriptionModelTakesKeywords(_ model: String) -> Bool {
         model.hasPrefix("gpt-live-transcribe") || model.hasPrefix("gpt-transcribe")
@@ -237,6 +284,60 @@ public struct RealtimeVoiceMessageTooLarge: Error, LocalizedError {
 
     public var errorDescription: String? {
         "Voice setup was too large to send (\(bytes) bytes; the connection carries \(limit))"
+    }
+}
+
+/// A step of `connect()`, named as on the web engine. `session` (the token mint,
+/// `EphemeralTokenProvider.ephemeralToken()`) and `answer` (the SDP exchange with the calls URL)
+/// are the network steps, the only ones that can time out.
+public enum RealtimeVoiceConnectStep: String {
+    /// Creating the peer connection.
+    case peer
+    /// Opening the mic track.
+    case mic
+    /// Creating the SDP offer.
+    case offer
+    case session
+    case answer
+    /// Applying the SDP answer.
+    case remoteDescription = "remote_description"
+}
+
+/// Why the last `connect()` failed (`VoiceController.connectFailure`, CONTRACT §6).
+public struct RealtimeVoiceConnectFailure {
+    public let step: RealtimeVoiceConnectStep
+    /// What `connect()` threw.
+    public let error: Error
+    /// The calls endpoint's host, when the `answer` step failed.
+    public let host: String?
+    /// The calls endpoint's HTTP status, when it answered outside 2xx.
+    public let httpStatus: Int?
+    /// The step ran past `VoiceConfig.connectTimeoutMs`.
+    public var timedOut: Bool { error is RealtimeVoiceConnectTimeout }
+
+    init(step: RealtimeVoiceConnectStep, error: Error, callsUrl: String) {
+        self.step = step
+        self.error = error
+        guard step == .answer else { host = nil; httpStatus = nil; return }
+        let url = URLComponents(string: callsUrl)
+        host = url?.host.map { name in url?.port.map { "\(name):\($0)" } ?? name } ?? callsUrl
+        if case .openAIConnectionFailedWithDetails(let status, _)? = error as? RealtimeVoiceError {
+            httpStatus = status
+        } else {
+            httpStatus = nil
+        }
+    }
+}
+
+/// A connect step got no answer within `VoiceConfig.connectTimeoutMs`; `connect()` throws it after
+/// cancelling the step and closing the peer connection. A struct, not a `RealtimeVoiceError` case,
+/// so adding it does not break a consumer's exhaustive switch.
+public struct RealtimeVoiceConnectTimeout: Error, LocalizedError, Equatable {
+    public let step: RealtimeVoiceConnectStep
+    public let afterMs: Int
+
+    public var errorDescription: String? {
+        "Voice connect step \"\(step.rawValue)\" got no answer within \(afterMs) ms"
     }
 }
 

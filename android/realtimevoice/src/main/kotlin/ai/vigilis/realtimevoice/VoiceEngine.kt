@@ -112,7 +112,7 @@ class VoiceEngine(
     private fun toolCallTimedOut(callId: String) {
         if (callId !in gate.pendingCalls) return
         val name = toolNames[callId] ?: return
-        if (deliverToolResult(callId, RealtimeProtocol.TOOL_TIMEOUT_OUTPUT)) {
+        if (deliverToolResult(callId, config.toolTimeoutOutput)) {
             listener?.onNotice(RealtimeVoiceNotice.ToolTimedOut(name, callId, config.toolTimeoutMs))
         }
     }
@@ -194,7 +194,7 @@ class VoiceEngine(
         gate.next()?.let { send(it) }
     }
 
-    /** The data channel closed: nothing more can be sent. */
+    /** The data channel closed, or the connection was lost: nothing more can be sent. */
     fun channelClosed() {
         connectionReady = false
     }

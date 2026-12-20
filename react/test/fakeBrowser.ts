@@ -63,8 +63,10 @@ export class FakePeerConnection {
   static last: FakePeerConnection | null = null;
   static all: FakePeerConnection[] = [];
   connectionState = 'new';
+  iceConnectionState = 'new';
   ontrack: ((e: unknown) => void) | null = null;
   onconnectionstatechange: (() => void) | null = null;
+  oniceconnectionstatechange: (() => void) | null = null;
   channel = new FakeDataChannel();
   senders: FakeSender[] = [];
   sctp: { maxMessageSize: number } | null = null;
@@ -83,7 +85,9 @@ export class FakePeerConnection {
   }
   /** The network gave up on the call. */
   fail(): void { this.connectionState = 'failed'; this.onconnectionstatechange?.(); }
-  close(): void { this.connectionState = 'closed'; this.closed = true; }
+  /** The ICE connection state changed. */
+  ice(state: string): void { this.iceConnectionState = state; this.oniceconnectionstatechange?.(); }
+  close(): void { this.connectionState = 'closed'; this.iceConnectionState = 'closed'; this.closed = true; }
 }
 
 export const fakeMedia = new (class extends Listeners {
