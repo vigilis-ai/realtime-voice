@@ -722,6 +722,34 @@ test('what is asked for while a live connection is being replaced waits for the 
   expect(sent.at(-1)).toEqual({ type: 'response.create', response: { instructions: 'ALERT' } });
 });
 
+test('connect on a live connection drops the old conversation and keeps its announcements', async () => {
+  const { voice, channel } = await readyNow();
+  channel.deliver({ type: 'response.created', response: { id: 'r1' } });
+  channel.deliver({ type: 'response.function_call_arguments.done', name: 'lookup', call_id: 'c1', arguments: '{}' });
+  voice.instruct('ALERT');
+  await voice.connect();
+  const sent: any[] = [];
+  const fresh = FakePeerConnection.last!.channel;
+  fresh.sink = (e) => sent.push(e);
+  fresh.open();
+  vi.advanceTimersByTime(40_000);   // past the old call's timeout
+  expect(sent.filter((e) => e.type !== 'session.update')).toEqual([{ type: 'response.create', response: { instructions: 'ALERT' } }]);
+});
+
+test('a turn asked for before the first connection survives a failed connect', async () => {
+  const voice = new VoiceController({ session: async () => ({ token: 'ek' }), sessionConfig: () => [] });
+  voice.speak('hello');
+  fakeMedia.failNext = new Error('boom');
+  await voice.connect().catch(() => {});
+  await voice.connect();
+  const sent: any[] = [];
+  const { channel } = FakePeerConnection.last!;
+  channel.sink = (e) => sent.push(e);
+  channel.open();
+  vi.advanceTimersByTime(1500);
+  expect(sent.map((e) => e.type)).toEqual(['conversation.item.create', 'response.create']);
+});
+
 test('a send that throws is reported and returns false', async () => {
   const { voice, channel, events } = await readyNow();
   channel.send = () => { throw new Error('OperationError'); };

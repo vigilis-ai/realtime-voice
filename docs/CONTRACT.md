@@ -120,8 +120,9 @@ raises a **notice**: Swift `RealtimeVoiceDelegate.realtimeVoice(_:didNotice:)`, 
   `CallsEndpointError(status, host)` when the endpoint refuses the offer. On web the mic and the
   offer come before `session`; on Swift and Kotlin the token comes first.
 - **One connection at a time.** `connect()` closes any connection already open before it starts, so
-  a connect that then fails leaves none. To replace a live session and keep what is waiting, use
-  `reconnect()`. The newest `connect()` owns the peer connection, channel and mic: one that a newer
+  a connect that then fails leaves none. If that session had been ready, its conversation goes and
+  its waiting announcements and context stay, as on `reconnect()`; what was asked for before a first
+  connection all stays. The newest `connect()` owns the peer connection, channel and mic: one that a newer
   connect, a reconnect or a shutdown took over opens, closes and reports nothing more, and
   `connectFailure` is not its to set. It ends with a cancellation on Swift and Kotlin
   (`CancellationError`, `CancellationException`); on web it resolves after `connect.superseded`, or
