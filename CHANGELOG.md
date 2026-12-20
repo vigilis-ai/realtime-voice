@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.1.0 (unreleased)
+## 1.1.0 (2026-12-20)
 
 All three engines (CONTRACT §6). Nothing existing was removed or renamed.
 
@@ -14,6 +14,10 @@ All three engines (CONTRACT §6). Nothing existing was removed or renamed.
   used to report the connection lost on the first `disconnected`, and could report one loss twice;
   web used to wait for `failed`. Swift adds `didLoseConnection` and Kotlin `onConnectionLost`, with
   the reason and ICE state.
+- **One connection at a time.** On Swift and Kotlin, as on web, `connect()` closes a connection
+  already open. A `connect()` that a newer one, a `reconnect()` or a `shutdown()` took over opens,
+  closes and reports nothing more, and throws a cancellation. **Changed behavior:** it used to carry
+  on, and could open the mic after a `shutdown()`.
 - **Tool timeout output.** `toolTimeoutOutput` replaces what the assistant is handed when a tool
   times out.
 - **Web:** the `transcript` event carries its `itemId`; `onToolCall` gets the raw argument text as a

@@ -70,8 +70,8 @@ class VoiceController(
 
     /** Ends the session when its connection is gone (CONTRACT §6). One per peer connection. */
     private var peerWatch: PeerWatch? = null
-    /** The step [connect] is on. */
-    private var connectStep = RealtimeVoiceConnectStep.SESSION
+    /** Which [connect] owns the fields above. */
+    private val attempts = ConnectAttempts()
     /**
      * Why the last [connect] failed: its step, and the calls endpoint's host and HTTP status. Null
      * while connecting and after a connect that worked.
@@ -101,29 +101,40 @@ class VoiceController(
 
     // MARK: Connection
 
-    suspend fun connect() {
-        audioStartedByConnect = false
-        connectFailure = null
-        try {
-            establishConnection()
-        } catch (e: Throwable) {
-            // A failed connect leaves no peer connection, data channel or open mic track behind.
+    /**
+     * Opens a connection. One already open is closed first, as on every engine. Throws
+     * [kotlinx.coroutines.CancellationException] when a newer connect, a [reconnect] or a [shutdown] took over.
+     */
+    suspend fun connect() = attempts.run(
+        closePrevious = {
+            connectFailure = null
+            if (peerConnection != null) {
+                stopLevelMonitoring()
+                isInterrupted = false; lostDuringInterruption = null
+                audioStartedByConnect = true   // by the connect being replaced: stop it
+                closeTransport()
+            }
+            audioStartedByConnect = false
+        },
+        // A failed connect leaves no peer connection, data channel or open mic track behind.
+        onFailure = { step, e ->
             closeTransport()
-            connectFailure = RealtimeVoiceConnectFailure(connectStep, e, callsUrl)
-            throw e
-        }
-    }
+            connectFailure = RealtimeVoiceConnectFailure(step, e, callsUrl)
+        },
+        connect = ::establishConnection,
+    )
 
-    private suspend fun establishConnection() {
-        connectStep = RealtimeVoiceConnectStep.SESSION
+    private suspend fun establishConnection(attempt: ConnectAttempts.Attempt) {
+        attempt.step = RealtimeVoiceConnectStep.SESSION
         val token = withConnectDeadline(RealtimeVoiceConnectStep.SESSION, config.connectTimeoutMs, connectClock) {
             tokenProvider.ephemeralToken()
         }
+        attempt.check()
         engine.mintedTranscriptionModel = tokenProvider.transcriptionModel
         if (token.isEmpty() || !token.startsWith("ek_")) throw RealtimeVoiceError.NoSessionToken
         log("Got ephemeral token (length ${token.length})")
 
-        connectStep = RealtimeVoiceConnectStep.PEER
+        attempt.step = RealtimeVoiceConnectStep.PEER
         isInterrupted = false; lostDuringInterruption = null
         audio.start(audioEvents)
         audioStartedByConnect = true
@@ -138,20 +149,25 @@ class VoiceController(
         ) ?: throw RealtimeVoiceError.PeerConnectionFailed
         peerConnection = pc
 
-        connectStep = RealtimeVoiceConnectStep.MIC
+        attempt.step = RealtimeVoiceConnectStep.MIC
         val source = factory.createAudioSource(MediaConstraints())
         localAudioTrack = factory.createAudioTrack("audio0", source).also { pc.addTrack(it, listOf("stream0")) }
 
-        connectStep = RealtimeVoiceConnectStep.OFFER
+        attempt.step = RealtimeVoiceConnectStep.OFFER
         dataChannel = pc.createDataChannel(RealtimeProtocol.DATA_CHANNEL_LABEL, DataChannel.Init().apply { ordered = true })
             ?.also { it.registerObserver(dcObserver(it)) }
 
         val offer = pc.awaitSdp { obs -> createOffer(obs, MediaConstraints()) }
+        attempt.check()
         pc.awaitSet { obs -> setLocalDescription(obs, offer) }
-        connectStep = RealtimeVoiceConnectStep.ANSWER
+        attempt.check()
+        attempt.step = RealtimeVoiceConnectStep.ANSWER
         val answerSdp = postOffer(offer.description, token)
-        connectStep = RealtimeVoiceConnectStep.REMOTE_DESCRIPTION
+        attempt.check()
+        attempt.step = RealtimeVoiceConnectStep.REMOTE_DESCRIPTION
         pc.awaitSet { obs -> setRemoteDescription(obs, SessionDescription(SessionDescription.Type.ANSWER, answerSdp)) }
+        attempt.check()
+        if (!watch.connected()) throw RealtimeVoiceError.ConnectionLost
         negotiatedMaxMessageSize = RealtimeProtocol.negotiatedMaxMessageSize(offer.description, answerSdp)
         log("Connection established; data channel limit ${negotiatedMaxMessageSize ?: "unlimited"} bytes")
     }
@@ -168,9 +184,10 @@ class VoiceController(
         connect()
     }
 
-    /** Closes the peer connection, data channel and mic track of a connect that failed. */
+    /** Closes the peer connection, data channel and mic track, whoever opened them: the caller owns them. */
     private fun closeTransport() {
         stopWatchingPeer()
+        engine.channelClosed()
         localAudioTrack?.setEnabled(false)
         dataChannel?.let { it.unregisterObserver(); it.close(); it.dispose() }
         dataChannel = null
@@ -197,6 +214,7 @@ class VoiceController(
     }
 
     private fun teardown(keepAnnouncements: Boolean, notify: Boolean) {
+        attempts.supersede()
         stopWatchingPeer()
         stopLevelMonitoring()
         engine.reset(keepAnnouncements)
@@ -214,6 +232,7 @@ class VoiceController(
 
     /** Releases the native factory. The controller can't be reused afterwards. */
     fun release() {
+        attempts.supersede()   // a connect still running must not use the factory
         if (peerConnection != null) shutdown()
         factory.dispose()
         audioDeviceModule.release()
@@ -348,10 +367,11 @@ class VoiceController(
         if (!dc.send(DataChannel.Buffer(ByteBuffer.wrap(bytes), false))) log("Data channel refused $type")
     }
 
-    private fun onChannelOpen() {
+    private fun onChannelOpen(dc: DataChannel) {
         // Send the base session config first, THEN mark ready, so later context updates aren't
         // overwritten by it (same 0.5 s / 0.3 s pacing as the Swift kit).
         main.postDelayed({
+            if (dc !== dataChannel) return@postDelayed   // a replaced connection
             sendEvent(engine.sessionConfig())
             val pending = engine.channelReady()
             startLevelMonitoring()
@@ -413,7 +433,7 @@ class VoiceController(
         }
         override fun onConnectionChange(state: PeerConnection.PeerConnectionState) {
             log("Connection: $state")
-            if (state == PeerConnection.PeerConnectionState.CONNECTED) main.post { listener?.onConnect() }
+            if (state == PeerConnection.PeerConnectionState.CONNECTED) main.post { if (peerWatch === watch) listener?.onConnect() }
         }
         override fun onIceConnectionReceivingChange(receiving: Boolean) {}
         override fun onIceGatheringChange(state: PeerConnection.IceGatheringState) {}
@@ -421,14 +441,14 @@ class VoiceController(
         override fun onIceCandidatesRemoved(candidates: Array<out IceCandidate>) {}
         override fun onAddStream(stream: MediaStream) {
             stream.audioTracks.firstOrNull()?.let { track ->
-                main.post { remoteAudioTrack = track; track.setEnabled(!isInterrupted) }
+                main.post { if (peerWatch === watch) { remoteAudioTrack = track; track.setEnabled(!isInterrupted) } }
             }
         }
         override fun onRemoveStream(stream: MediaStream) {}
         override fun onDataChannel(channel: DataChannel) {}
         override fun onRenegotiationNeeded() {}
         override fun onAddTrack(receiver: RtpReceiver, streams: Array<out MediaStream>) {
-            (receiver.track() as? AudioTrack)?.let { track -> main.post { remoteAudioTrack = track } }
+            (receiver.track() as? AudioTrack)?.let { track -> main.post { if (peerWatch === watch) remoteAudioTrack = track } }
         }
     }
 
@@ -437,9 +457,10 @@ class VoiceController(
         override fun onStateChange() {
             val state = dc.state()
             main.post {
+                if (dc !== dataChannel) return@post   // a replaced connection
                 log("Data channel: $state")
                 when (state) {
-                    DataChannel.State.OPEN -> onChannelOpen()
+                    DataChannel.State.OPEN -> onChannelOpen(dc)
                     DataChannel.State.CLOSED -> engine.channelClosed()
                     else -> {}
                 }

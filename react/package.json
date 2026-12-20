@@ -1,6 +1,6 @@
 {
   "name": "@vigilisai/realtime-voice",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "private": true,
   "description": "Realtime voice over the OpenAI Realtime API (WebRTC), web engine. Same contract and scenarios as the Swift and Kotlin engines (docs/CONTRACT.md).",
   "license": "Apache-2.0",

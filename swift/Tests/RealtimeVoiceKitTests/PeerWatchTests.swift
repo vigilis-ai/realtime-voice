@@ -11,7 +11,14 @@ final class PeerWatchTests: XCTestCase {
 
     private func watch(graceMs: Int = 15_000) -> PeerWatch {
         timers = []; losses = []
-        return PeerWatch(graceMs: graceMs, afterDelay: { self.timers.append(($0, $1)) }, onLost: { self.losses.append($0) })
+        let peer = connectingWatch(graceMs: graceMs)
+        XCTAssertTrue(peer.connected())
+        return peer
+    }
+
+    /// As while `connect()` runs.
+    private func connectingWatch(graceMs: Int = 15_000) -> PeerWatch {
+        PeerWatch(graceMs: graceMs, afterDelay: { self.timers.append(($0, $1)) }, onLost: { self.losses.append($0) })
     }
 
     private func fire() {
@@ -75,6 +82,34 @@ final class PeerWatchTests: XCTestCase {
         fire()
         peer.iceChanged("failed")
         XCTAssertEqual(losses, [])
+    }
+
+    func testAFailureWhileConnectingFailsTheConnectAndIsNotReported() {
+        let peer = connectingWatch()
+        peer.iceChanged("failed")
+        XCTAssertEqual(losses, [])
+        XCTAssertFalse(peer.connected())
+        XCTAssertEqual(losses, [])
+    }
+
+    func testADropWhileConnectingGetsItsWholeGraceOnceConnected() {
+        let peer = connectingWatch()
+        peer.iceChanged("disconnected")
+        XCTAssertTrue(timers.isEmpty)
+        XCTAssertTrue(peer.connected())
+        XCTAssertEqual(timers.map(\.delay), [15])
+        fire()
+        XCTAssertEqual(losses, [disconnected])
+    }
+
+    func testADropThatRecoversWhileConnectingLeavesALaterOneReported() {
+        let peer = connectingWatch()
+        peer.iceChanged("disconnected")
+        peer.iceChanged("connected")
+        XCTAssertTrue(peer.connected())
+        XCTAssertTrue(timers.isEmpty)
+        peer.iceChanged("failed")
+        XCTAssertEqual(losses, [failed])
     }
 
     // MARK: through the controller

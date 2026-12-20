@@ -78,8 +78,14 @@ public final class VoiceController: NSObject {
     static let configEchoErrorDeadline: TimeInterval = 45
     /// Ends the session when its connection is gone (CONTRACT §6). One per peer connection.
     private var peerWatch: PeerWatch?
-    /// The step `connect()` is on.
-    private var connectStep: RealtimeVoiceConnectStep = .session
+    /// One `connect()`. The newest owns the peer connection, data channel and mic track stored here;
+    /// `reconnect()`, `shutdown()` and a newer `connect()` take them from it and close them.
+    private final class ConnectAttempt {
+        var step: RealtimeVoiceConnectStep = .session
+    }
+    /// The attempt that owns the transport, nil when none does. Under `transportLock`.
+    private var owner: ConnectAttempt?
+    private let transportLock = NSLock()
     /// Why the last `connect()` failed: its step, and the calls endpoint's host and HTTP status.
     /// nil while connecting and after a connect that worked.
     public private(set) var connectFailure: RealtimeVoiceConnectFailure?
@@ -153,26 +159,33 @@ public final class VoiceController: NSObject {
 
     // MARK: - Connection
 
+    /// Opens a connection. One already open is closed first, as on every engine. Throws
+    /// `CancellationError` when a newer `connect()`, a `reconnect()` or a `shutdown()` took over.
     public func connect() async throws {
         print("[VoiceRTC] Starting connection...")
+        let attempt = ConnectAttempt()
+        if levelTimer != nil { stopLevelMonitoring() }
+        handOver(to: attempt)
         connectFailure = nil
         do {
-            try await establishConnection()
+            try await establishConnection(attempt)
         } catch {
-            // A failed connect leaves no peer connection, data channel or open mic track behind.
-            closeTransport()
-            connectFailure = RealtimeVoiceConnectFailure(step: connectStep, error: error,
+            // A failed connect leaves no peer connection, data channel or open mic track behind. One
+            // that was taken over owns nothing, and the newer one reports for itself.
+            guard handOver(to: nil, from: attempt) else { throw CancellationError() }
+            connectFailure = RealtimeVoiceConnectFailure(step: attempt.step, error: error,
                                                          callsUrl: tokenProvider.realtimeCallsUrl ?? Self.defaultCallsUrl)
             throw error
         }
     }
 
-    private func establishConnection() async throws {
+    private func establishConnection(_ attempt: ConnectAttempt) async throws {
         // Get ephemeral token from the injected provider (app + auth agnostic), within the
         // connect deadline.
-        connectStep = .session
+        attempt.step = .session
         let tokenProvider = self.tokenProvider
         let ephemeralToken = try await withConnectDeadline(.session) { try await tokenProvider.ephemeralToken() }
+        try whileOwner(attempt) {}
         mintedTranscriptionModel = tokenProvider.transcriptionModel.flatMap { $0.isEmpty ? nil : $0 }
 
         guard !ephemeralToken.isEmpty else {
@@ -189,39 +202,42 @@ public final class VoiceController: NSObject {
         print("[VoiceRTC] Got ephemeral token (length: \(ephemeralToken.count))")
 
         // Create peer connection
-        connectStep = .peer
-        try await setupPeerConnection()
+        attempt.step = .peer
+        let (peer, watch) = try setupPeerConnection(attempt)
 
         // Create and add audio track
-        connectStep = .mic
-        try setupAudioTrack()
+        attempt.step = .mic
+        try setupAudioTrack(peer, attempt)
 
         // Create data channel
-        connectStep = .offer
-        setupDataChannel()
+        attempt.step = .offer
+        try setupDataChannel(peer, attempt)
 
         // Create offer
-        let offer = try await peerConnection!.offer(for: RTCMediaConstraints(
+        let offer = try await peer.offer(for: RTCMediaConstraints(
             mandatoryConstraints: nil,
             optionalConstraints: nil
         ))
 
-        try await peerConnection!.setLocalDescription(offer)
+        try await peer.setLocalDescription(offer)
+        try whileOwner(attempt) {}
 
         print("[VoiceRTC] Created offer, connecting to OpenAI...")
 
         // Send offer to OpenAI
-        connectStep = .answer
+        attempt.step = .answer
         let answer = try await sendOfferToOpenAI(offer: offer, token: ephemeralToken)
+        try whileOwner(attempt) {}
 
         // Set remote description
-        connectStep = .remoteDescription
-        try await peerConnection!.setRemoteDescription(answer)
+        attempt.step = .remoteDescription
+        try await peer.setRemoteDescription(answer)
+        try whileOwner(attempt) { isConnected = true }
+        guard watch.connected() else { throw RealtimeVoiceError.connectionLost }
         negotiatedMaxMessageSize = Self.negotiatedMaxMessageSize(localSDP: offer.sdp, remoteSDP: answer.sdp)
         print("[VoiceRTC] Negotiated data channel max message size: \(negotiatedMaxMessageSize.map(String.init) ?? "unlimited") bytes")
 
         print("[VoiceRTC] Connection established")
-        isConnected = true
     }
 
     public func shutdown() {
@@ -236,15 +252,34 @@ public final class VoiceController: NSObject {
         try await connect()
     }
 
-    /// Closes the peer connection, data channel and mic track of a connect that failed.
-    private func closeTransport() {
-        stopWatchingPeer()
+    /// Makes `next` the owner of the transport and closes what the last owner opened. With `from`,
+    /// only if that attempt is still the owner; false when it isn't.
+    @discardableResult
+    private func handOver(to next: ConnectAttempt?, from attempt: ConnectAttempt? = nil) -> Bool {
+        transportLock.lock()
+        if let attempt, attempt !== owner {
+            transportLock.unlock()
+            return false
+        }
+        owner = next
+        let (watch, track, channel, peer) = (peerWatch, localAudioTrack, dataChannel, peerConnection)
+        (peerWatch, localAudioTrack, dataChannel, peerConnection) = (nil, nil, nil, nil)
         isConnected = false
-        localAudioTrack?.isEnabled = false
-        dataChannel?.close()
-        dataChannel = nil
-        peerConnection?.close()
-        peerConnection = nil
+        connectionReady = false
+        transportLock.unlock()
+        watch?.stop()
+        track?.isEnabled = false
+        channel?.close()
+        peer?.close()
+        return true
+    }
+
+    /// Runs `body` if `attempt` still owns the transport; throws `CancellationError` if it was taken over.
+    private func whileOwner(_ attempt: ConnectAttempt, _ body: () -> Void) throws {
+        transportLock.lock()
+        defer { transportLock.unlock() }
+        guard owner === attempt else { throw CancellationError() }
+        body()
     }
 
     /// Runs one network step of `connect()` against `config.connectTimeoutMs`. Past it the step's
@@ -269,15 +304,8 @@ public final class VoiceController: NSObject {
         }
     }
 
-    private func stopWatchingPeer() {
-        peerWatch?.stop()
-        peerWatch = nil
-    }
-
-    /// Watches a new connection's ICE states; its loss is reported on the main thread.
-    @discardableResult
-    private func watchPeer() -> PeerWatch {
-        stopWatchingPeer()
+    /// A watch on a new connection's ICE states; its loss is reported on the main thread.
+    private func makePeerWatch() -> PeerWatch {
         weak var current: PeerWatch?
         let watch = PeerWatch(graceMs: config.disconnectGraceMs, afterDelay: { [weak self] in self?.afterDelay($0, $1) }) { [weak self] loss in
             DispatchQueue.main.async {
@@ -287,7 +315,6 @@ public final class VoiceController: NSObject {
             }
         }
         current = watch
-        peerWatch = watch
         return watch
     }
 
@@ -303,10 +330,8 @@ public final class VoiceController: NSObject {
     private func teardown(isDeinit: Bool, keepAnnouncements: Bool = false) {
         print("[VoiceRTC] Shutting down...")
 
-        stopWatchingPeer()
         stopLevelMonitoring(notifyZero: !isDeinit)
-        connectionReady = false
-        isConnected = false
+        handOver(to: nil)
         withGate {
             $0.reset(keepAnnouncements: keepAnnouncements)
             toolNames.removeAll()
@@ -314,17 +339,6 @@ public final class VoiceController: NSObject {
             if !keepAnnouncements { pendingContext.removeAll() }
         }
         if !keepAnnouncements { pendingInstructionsUpdate = nil }
-
-        // Stop audio track
-        localAudioTrack?.isEnabled = false
-
-        // Close data channel
-        dataChannel?.close()
-        dataChannel = nil
-
-        // Close peer connection
-        peerConnection?.close()
-        peerConnection = nil
 
         // Skip the delegate callback when deallocating: self is mid-dealloc and the owner
         // has already released us. An explicit shutdown() still notifies so the UI resets;
@@ -642,7 +656,7 @@ public final class VoiceController: NSObject {
 
     // MARK: - Private Setup Methods
 
-    private func setupPeerConnection() async throws {
+    private func setupPeerConnection(_ attempt: ConnectAttempt) throws -> (RTCPeerConnection, PeerWatch) {
         let rtcConfig = RTCConfiguration()
         rtcConfig.iceServers = [
             RTCIceServer(urlStrings: ["stun:stun.l.google.com:19302"])
@@ -654,45 +668,57 @@ public final class VoiceController: NSObject {
             optionalConstraints: nil
         )
 
-        watchPeer()
-
-        // This WebRTC version returns a non-optional RTCPeerConnection (older
-        // alexpiezo signatures returned an optional — hence no `guard let` here).
-        let pc = peerConnectionFactory.peerConnection(
+        // WebRTC versions differ on whether this is optional; the annotation takes either.
+        let created: RTCPeerConnection? = peerConnectionFactory.peerConnection(
             with: rtcConfig,
             constraints: constraints,
             delegate: self
         )
+        guard let pc = created else { throw RealtimeVoiceError.peerConnectionFailed }
 
-        self.peerConnection = pc
+        let watch = makePeerWatch()
+        do {
+            try whileOwner(attempt) {
+                peerConnection = pc
+                peerWatch = watch
+            }
+        } catch {
+            pc.close()
+            throw error
+        }
+        return (pc, watch)
     }
 
-    private func setupAudioTrack() throws {
+    private func setupAudioTrack(_ peer: RTCPeerConnection, _ attempt: ConnectAttempt) throws {
         let audioConstraints = RTCMediaConstraints(
             mandatoryConstraints: nil,
             optionalConstraints: nil
         )
 
-        audioSource = peerConnectionFactory.audioSource(with: audioConstraints)
-        localAudioTrack = peerConnectionFactory.audioTrack(with: audioSource!, trackId: "audio0")
+        let source = peerConnectionFactory.audioSource(with: audioConstraints)
+        let track = peerConnectionFactory.audioTrack(with: source, trackId: "audio0")
+        try whileOwner(attempt) {
+            audioSource = source
+            localAudioTrack = track
+        }
 
         // Add track to peer connection
-        peerConnection?.add(localAudioTrack!, streamIds: ["stream0"])
+        peer.add(track, streamIds: ["stream0"])
 
         print("[VoiceRTC] Audio track added")
     }
 
-    private func setupDataChannel() {
+    private func setupDataChannel(_ peer: RTCPeerConnection, _ attempt: ConnectAttempt) throws {
         let dcConfig = RTCDataChannelConfiguration()
         dcConfig.isOrdered = true
 
-        guard let dc = peerConnection?.dataChannel(forLabel: "_oai_dc", configuration: dcConfig) else {
+        guard let dc = peer.dataChannel(forLabel: "_oai_dc", configuration: dcConfig) else {
             print("[VoiceRTC] Failed to create data channel")
             return
         }
 
+        try whileOwner(attempt) { dataChannel = dc }
         dc.delegate = self
-        self.dataChannel = dc
     }
 
     private func sendOfferToOpenAI(offer: RTCSessionDescription, token: String) async throws -> RTCSessionDescription {
@@ -1075,9 +1101,15 @@ public final class VoiceController: NSObject {
         mintedTranscriptionModel = model
     }
 
+    /// The peer connection in use.
+    var peerConnectionForTesting: RTCPeerConnection? { peerConnection }
+
     /// Watches a connection as `connect()` does, with no WebRTC; returns its ICE state input.
     func watchPeerForTesting() -> (String) -> Void {
-        let watch = watchPeer()
+        handOver(to: ConnectAttempt())
+        let watch = makePeerWatch()
+        peerWatch = watch
+        _ = watch.connected()
         return { watch.iceChanged($0) }
     }
 
@@ -1215,6 +1247,7 @@ extension VoiceController: RTCPeerConnectionDelegate {
 
         if newState == .connected {
             DispatchQueue.main.async {
+                guard peerConnection === self.peerConnection else { return }   // a replaced connection
                 self.delegate?.realtimeVoiceDidConnect(self)
             }
         }
@@ -1226,6 +1259,7 @@ extension VoiceController: RTCPeerConnectionDelegate {
 extension VoiceController: RTCDataChannelDelegate {
     public func dataChannelDidChangeState(_ dataChannel: RTCDataChannel) {
         print("[VoiceRTC] Data channel state: \(dataChannel.readyState.rawValue)")
+        guard dataChannel === self.dataChannel else { return }   // a replaced connection
 
         if dataChannel.readyState == .open {
             // Don't set connectionReady yet - wait until after initial config is sent
@@ -1233,6 +1267,7 @@ extension VoiceController: RTCDataChannelDelegate {
 
             // Send session configuration first
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                guard dataChannel === self.dataChannel else { return }
                 self.sendSessionConfig()
 
                 // NOW mark as ready, after config is sent
