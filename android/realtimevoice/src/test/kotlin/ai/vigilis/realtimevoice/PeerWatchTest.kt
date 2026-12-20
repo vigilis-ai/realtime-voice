@@ -23,8 +23,11 @@ class PeerWatchTest {
 
     private fun watch(graceMs: Int = 15_000): PeerWatch {
         timers.clear(); losses.clear()
-        return PeerWatch(graceMs, clock) { losses += it }
+        return connectingWatch(graceMs).also { assertTrue(it.connected()) }
     }
+
+    /** As while connect runs. */
+    private fun connectingWatch(graceMs: Int = 15_000) = PeerWatch(graceMs, clock) { losses += it }
 
     private fun fire() {
         val due = timers.toList()
@@ -86,6 +89,33 @@ class PeerWatchTest {
         fire()
         peer.iceChanged("failed")
         assertEquals(emptyList<Any>(), losses)
+    }
+
+    @Test fun aFailureWhileConnectingFailsTheConnectAndIsNotReported() {
+        val peer = connectingWatch()
+        peer.iceChanged("failed")
+        assertFalse(peer.connected())
+        assertEquals(emptyList<Any>(), losses)
+    }
+
+    @Test fun aDropWhileConnectingGetsItsWholeGraceOnceConnected() {
+        val peer = connectingWatch()
+        peer.iceChanged("disconnected")
+        assertTrue(timers.isEmpty())
+        assertTrue(peer.connected())
+        assertEquals(listOf(15_000L), timers.map { it.first })
+        fire()
+        assertEquals(listOf(disconnected), losses)
+    }
+
+    @Test fun aDropThatRecoversWhileConnectingLeavesALaterOneReported() {
+        val peer = connectingWatch()
+        peer.iceChanged("disconnected")
+        peer.iceChanged("connected")
+        assertTrue(peer.connected())
+        assertTrue(timers.isEmpty())
+        peer.iceChanged("failed")
+        assertEquals(listOf(failed), losses)
     }
 
     @Test fun aDropDuringAPhoneCallGetsTheWholeGraceAfterIt() {

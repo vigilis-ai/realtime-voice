@@ -119,11 +119,20 @@ raises a **notice**: Swift `RealtimeVoiceDelegate.realtimeVoice(_:didNotice:)`, 
   worked. Web also puts the step, host and status on the fatal `error` event, and rejects with
   `CallsEndpointError(status, host)` when the endpoint refuses the offer. On web the mic and the
   offer come before `session`; on Swift and Kotlin the token comes first.
+- **One connection at a time.** `connect()` closes any connection already open before it starts, so
+  a connect that then fails leaves none. To replace a live session and keep what is waiting, use
+  `reconnect()`. The newest `connect()` owns the peer connection, channel and mic: one that a newer
+  connect, a reconnect or a shutdown took over opens, closes and reports nothing more, and
+  `connectFailure` is not its to set. It ends with a cancellation on Swift and Kotlin
+  (`CancellationError`, `CancellationException`); on web it resolves after `connect.superseded`, or
+  quietly if its own step failed.
 - **Dropped connection.** An ICE state of `failed` ends the session at once. `disconnected` often
   recovers by itself (a network handoff), so it ends the session only when it lasts
   `disconnectGraceMs` (default 15,000; 0 or less: only `failed` ends it). Recovering within the
   grace ends nothing, and the next drop gets the whole grace. Shutdown, a reconnect and a newer
-  connect end the grace. A lost connection is reported once, with the reason (`peer_failed` or
+  connect end the grace. While `connect()` runs nothing is reported: a connection that has already
+  failed when the handshake ends fails the connect (step `remote_description`), and one that is
+  disconnected gets its whole grace from then. A lost connection is reported once, with the reason (`peer_failed` or
   `peer_disconnected`) and the ICE state: web's `closed` event, which also has the page's visibility,
   then `onClosed`; Swift `didLoseConnection` and Kotlin `onConnectionLost`, each followed by the
   connection-lost error. The engine then sends nothing more and keeps what `reconnect()` keeps; the

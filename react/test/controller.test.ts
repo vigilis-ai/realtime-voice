@@ -190,6 +190,24 @@ test('each step gets its own deadline, and a connect within them is untouched', 
   expect(events.some((e) => e.type === 'error')).toBe(false);
 });
 
+test('a session mint that rejects when aborted is still a timeout', async () => {
+  const { voice, events, connecting } = timing({
+    session: (signal) => new Promise((_, reject) => signal!.addEventListener('abort', () => reject(new Error('aborted')))),
+  });
+  await vi.advanceTimersByTimeAsync(20_000);
+  await expect(connecting).rejects.toBeInstanceOf(ConnectTimeoutError);
+  expect(events.at(-1)).toMatchObject({ code: 'connect_timeout', step: 'session' });
+  expect(voice.connectFailure?.timedOut).toBe(true);
+});
+
+test('a session mint that throws at once fails the connect and leaves no timer', async () => {
+  const boom = new Error('boom');
+  const { voice, connecting } = timing({ session: () => { throw boom; } });
+  await expect(connecting).rejects.toBe(boom);
+  expect(voice.connectFailure).toMatchObject({ step: 'session', timedOut: false });
+  expect(vi.getTimerCount()).toBe(0);
+});
+
 test('connectTimeoutMs 0 turns the deadline off', async () => {
   const { events } = timing({ connectTimeoutMs: 0, session: () => new Promise<never>(() => {}) });
   await vi.advanceTimersByTimeAsync(10 * 60_000);
@@ -440,6 +458,74 @@ test('the grace is configurable, and 0 leaves the end to a failed peer', async (
   expect(closes(off.events)).toHaveLength(1);
 });
 
+test('only ICE starts, ends and confirms the grace', async () => {
+  const { peer, events } = await readyNow();
+  const connection = (state: string) => { peer.connectionState = state; peer.onconnectionstatechange?.(); };
+  peer.ice('connected');
+  connection('disconnected');
+  vi.advanceTimersByTime(60_000);
+  expect(closes(events)).toEqual([]);
+  peer.ice('disconnected');
+  vi.advanceTimersByTime(10_000);
+  peer.ice('connected');   // recovered, with connectionState still behind
+  vi.advanceTimersByTime(60_000);
+  expect(closes(events)).toEqual([]);
+});
+
+/** Connects with the handshake's last step held open, so the peer can change during it. */
+function connectingPeer() {
+  let finish = () => {};
+  vi.spyOn(FakePeerConnection.prototype, 'setRemoteDescription').mockImplementationOnce(() => new Promise((r) => { finish = r; }));
+  return { ...timing({}), finish: () => finish() };
+}
+
+test('a peer that fails while connecting fails the connect, and is not also reported closed', async () => {
+  const { voice, events, connecting, finish } = connectingPeer();
+  await vi.advanceTimersByTimeAsync(0);
+  FakePeerConnection.last!.ice('failed');
+  expect(events.some((e) => e.type === 'closed' || e.type === 'error')).toBe(false);
+  finish();
+  await expect(connecting).rejects.toThrow('lost while connecting');
+  expect(voice.connectFailure?.step).toBe('remote_description');
+  expect(closes(events)).toEqual([]);
+  expect(FakePeerConnection.last!.closed).toBe(true);
+});
+
+test('a channel that closes while connecting fails the connect', async () => {
+  const { events, connecting, finish } = connectingPeer();
+  await vi.advanceTimersByTimeAsync(0);
+  FakePeerConnection.last!.channel.close();
+  finish();
+  await expect(connecting).rejects.toThrow('lost while connecting');
+  expect(closes(events)).toEqual([]);
+});
+
+test('a drop while connecting gets its whole grace once connected, and a later one is still reported', async () => {
+  const { events, connecting, finish } = connectingPeer();
+  await vi.advanceTimersByTimeAsync(0);
+  const peer = FakePeerConnection.last!;
+  peer.ice('disconnected');
+  await vi.advanceTimersByTimeAsync(60_000);
+  finish();
+  await connecting;
+  vi.advanceTimersByTime(14_000);
+  expect(closes(events)).toEqual([]);
+  peer.ice('connected');
+  peer.ice('disconnected');
+  vi.advanceTimersByTime(15_000);
+  expect(closes(events)).toMatchObject([{ reason: 'peer_disconnected' }]);
+});
+
+test('shutdown while the answer is applied ends the connect with nothing left listening', async () => {
+  const { voice, connecting, finish } = connectingPeer();
+  await vi.advanceTimersByTimeAsync(0);
+  voice.shutdown();
+  finish();
+  await connecting;
+  expect(voice.peerConnection).toBeNull();
+  expect(fakeMedia.count('devicechange')).toBe(0);
+});
+
 test('shutdown, reconnect and a newer connect end the grace', async () => {
   const stopped = await readyNow();
   stopped.peer.ice('disconnected');
@@ -518,6 +604,14 @@ test('a tool call carries its raw arguments, and args are {} when they do not pa
     ['lookup', 'c2', {}, '{"gate":'],
     ['lookup', 'c3', {}, ''],
   ]);
+});
+
+test('peerConnection is null after a failed connect, and shutdown still reports closed', async () => {
+  const { voice, events, connecting } = timing({ session: async () => { throw new Error('boom'); } });
+  await connecting.catch(() => {});
+  expect(voice.peerConnection).toBeNull();
+  voice.shutdown();
+  expect(closes(events)).toEqual([{ type: 'closed', reason: 'shutdown' }]);
 });
 
 test('peerConnection is the current peer: replaced by a reconnect, null after shutdown', async () => {
@@ -613,6 +707,19 @@ test('connect on a live connection replaces it, leaving no mic running', async (
   expect(FakePeerConnection.all[0].closed).toBe(true);
   expect(FakeTrack.made[0].readyState).toBe('ended');
   expect(FakeTrack.made[1].readyState).toBe('live');
+});
+
+test('what is asked for while a live connection is being replaced waits for the new one', async () => {
+  const { voice } = await readyNow();
+  const replacing = voice.connect();
+  voice.instruct('ALERT');
+  await replacing;
+  const sent: any[] = [];
+  const { channel } = FakePeerConnection.last!;
+  channel.sink = (e) => sent.push(e);
+  channel.open();
+  vi.advanceTimersByTime(1500);
+  expect(sent.at(-1)).toEqual({ type: 'response.create', response: { instructions: 'ALERT' } });
 });
 
 test('a send that throws is reported and returns false', async () => {
